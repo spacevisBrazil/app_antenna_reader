@@ -41,7 +41,7 @@ class OpenSession internal constructor(
  * Conexão BLE com a smartbox (seção 4.3 do guia). Porte de connection.ts.
  *
  * Sequência (a ordem importa): parar o scan → connect (10 s, até 3 tentativas)
- * → MTU 517 separado → discover → prioridade alta → notify do TX ligado ANTES
+ * → discover (SEM pedir MTU, ver openSession) → prioridade alta → notify do TX ligado ANTES
  * de escrever (confere o CCCD) → handshake (5 s no total, o ESP derruba depois).
  *
  * Uma conexão de smartbox por vez no app inteiro: ocupado = falha na hora
@@ -197,13 +197,14 @@ object SmartboxConnection {
         trace.step = SmartboxTelemetry.Step.CONNECT
         val client = connectWithRetry(context, device, adapter, trace)
         try {
-            trace.step = SmartboxTelemetry.Step.MTU
-            trace.mtu = try {
-                maxOf(SmartboxProtocol.DEFAULT_MTU, client.requestMtu(SmartboxProtocol.REQUESTED_MTU, Timeouts.HANDSHAKE_MS))
-            } catch (e: GattException) {
-                // Falhou → segue com o mínimo.
-                SmartboxProtocol.DEFAULT_MTU
-            }
+            // NÃO pedir MTU. Com MTU 517 a smartbox manda partes de 514 B e o
+            // Bluetooth do Android 14/15 descarta notificação acima de 512 B
+            // (GATT_MAX_ATTR_LEN), sem avisar: a parte 0 some e o download quebra
+            // com "Parte fora de ordem (1)" quando o lote passa de ~25 leituras.
+            // Pedir um valor menor não adianta, porque esse stack troca qualquer
+            // pedido por 517. Sem pedido o MTU fica em 23 (partes de 20 B): mais
+            // lento, mas igual em todo Android.
+            trace.mtu = maxOf(SmartboxProtocol.DEFAULT_MTU, client.mtu)
 
             trace.step = SmartboxTelemetry.Step.DISCOVER
             client.discoverServices(Timeouts.HANDSHAKE_MS)
