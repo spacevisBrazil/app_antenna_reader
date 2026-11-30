@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.uhflogger.MainActivity
 import com.uhflogger.R
+import com.uhflogger.analytics.Analytics
 import com.uhflogger.smartbox.ble.displayName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +56,10 @@ class SmartboxCollectService : Service() {
             // SecurityException (sem BLUETOOTH_CONNECT no Android 14) ou
             // ForegroundServiceStartNotAllowedException: desiste quieto.
             Log.w(TAG, "startForeground recusado: ${e.javaClass.simpleName}: ${e.message}")
+            Analytics.track(
+                CollectorTelemetry.EVENT_SERVICE_REFUSED,
+                CollectorTelemetry.serviceRefused(CollectorTelemetry.RefusedStep.START_FOREGROUND, e),
+            )
             false
         }
         if (!ok) {
@@ -163,6 +168,10 @@ class SmartboxCollectService : Service() {
                 context.startForegroundService(Intent(context, SmartboxCollectService::class.java))
             } catch (e: Exception) {
                 Log.w(TAG, "não subiu o serviço da smartbox: ${e.javaClass.simpleName}")
+                Analytics.track(
+                    CollectorTelemetry.EVENT_SERVICE_REFUSED,
+                    CollectorTelemetry.serviceRefused(CollectorTelemetry.RefusedStep.START_SERVICE, e),
+                )
             }
         }
 

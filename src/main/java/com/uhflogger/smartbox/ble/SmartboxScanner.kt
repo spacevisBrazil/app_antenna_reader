@@ -103,6 +103,12 @@ object SmartboxScanner {
     @Volatile var lastError: String? = null
         private set
 
+    /** Contadores para o heartbeat da coleta (só crescem; quem lê faz a diferença). */
+    private val advCounter = java.util.concurrent.atomic.AtomicLong(0)
+    private val scanStartCounter = java.util.concurrent.atomic.AtomicLong(0)
+    val advReceived: Long get() = advCounter.get()
+    val scanStarts: Long get() = scanStartCounter.get()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val owners = mutableSetOf<String>()
     private var tickJob: Job? = null
@@ -139,6 +145,7 @@ object SmartboxScanner {
             null
         } ?: return
         val now = System.currentTimeMillis()
+        advCounter.incrementAndGet()
         state = state.copy(lastAdvAt = now)
         _nearby.update { it + (adv.moduleId to NearbySmartbox(adv, result.device.address, result.rssi, now)) }
     }
@@ -217,6 +224,7 @@ object SmartboxScanner {
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         try {
             scanner.startScan(listOf(filter), settings, callback)
+            scanStartCounter.incrementAndGet()
             state = state.copy(scanning = true, startedAt = now, lastStartAt = now, lastAdvAt = now)
             lastError = null
             _status.value = Status.SCANNING

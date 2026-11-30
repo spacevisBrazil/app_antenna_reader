@@ -126,6 +126,26 @@ evento de sessão: `reader_state` (`idle` | `bt_capturing` | `bt_connecting` | `
 | `Smartbox Scan Failed` | `onScanFailed` do Android (o app tenta de novo em 5 s) | `ble_error_code`, `error_message`, `scan_open_ms` |
 | `Smartbox Collect Yielded` | a smartbox cedeu o rádio para a captura | `trigger` (`start_capture` \| `stop_button` \| `reader_reconnect`), `downloaded`, `remaining`, `waited_ms`, `forced_disconnect` |
 
+#### Laço da coleta automática (antes da sessão)
+
+Sem estes eventos, uma coleta que não acontece não deixa rastro: o serviço pode não ter
+subido, a busca pode não achar nada ou a caixa pode ser descartada pelas regras do §7.2.
+Código: `smartbox/collect/CollectorTelemetry.kt`.
+
+| Evento | Quando | Propriedades principais |
+|---|---|---|
+| `Smartbox Collector Started` | o laço da coleta automática começou | `reader_state` |
+| `Smartbox Collector Stopped` | o laço parou | `reason` (`disabled` = chave/fazenda/preferência/permissão; `stopped` = serviço parado), `running_ms`, `reader_state` |
+| `Smartbox Collector Heartbeat` | a cada 15 min com o laço vivo | `phase`, `scanner_status`, `reader_state`, `nearby_count`, `own_farm_nearby`, `adv_received` e `scan_starts` (desde o heartbeat anterior), `running_ms` |
+| `Smartbox Seen` | caixa vista na busca; de novo só se o veredito mudar ou após 30 min | `module_id`, `verdict` (`candidate` ou o bloqueio: `gone`, `protocol`, `other_farm`, `config_mode`, `paused`, `no_readings`, `weak_signal`), `box_farm_id`, `my_farm_id`, `pending`, `rssi_dbm`, `adv_age_ms`, `proto`, `config_mode`, `memory_full`, `wifi`, `reader_state`, `collect_mode` |
+| `Smartbox Service Refused` | o Android recusou subir o serviço da coleta | `step` (`start_service` \| `start_foreground`), `error_name`, `error_message` |
+
+Como ler "o caminhão não coletou":
+- sem `Collector Started` no dia: o serviço não subiu (ver `Service Refused` e `App Started`);
+- heartbeat com `scanner_status = scanning` e `adv_received = 0`: a busca não enxerga nenhuma caixa;
+- `Smartbox Seen` com `verdict` diferente de `candidate`: a regra que descartou a caixa;
+- `Smartbox Seen` com `candidate` e nenhuma `Session Opened`/`Failed` logo depois: bug no laço.
+
 ## Consultas úteis
 
 - Taxa de falha por passo: `Reader Connection Failed`, quebrado por `step` e `transport`.
