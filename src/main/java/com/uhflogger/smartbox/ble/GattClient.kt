@@ -58,8 +58,12 @@ class GattClient(private val context: Context, private val device: BluetoothDevi
             }
         }
 
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) =
-            finish(status, "mtu", mtu)
+        // O app não pede MTU (ver SmartboxConnection.openSession). Se a troca vier
+        // mesmo assim, só registra: completar o `pending` aqui terminaria outra
+        // operação GATT (discover, write) com o valor errado.
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) this@GattClient.mtu = mtu
+        }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) =
             finish(status, "discover", Unit)
@@ -133,10 +137,6 @@ class GattClient(private val context: Context, private val device: BluetoothDevi
             }
         }
 
-    suspend fun requestMtu(wanted: Int, timeoutMs: Long): Int {
-        mtu = op<Int>("mtu", timeoutMs) { it.requestMtu(wanted) }
-        return mtu
-    }
 
     suspend fun discoverServices(timeoutMs: Long) {
         op<Any?>("discover", timeoutMs) { it.discoverServices() }

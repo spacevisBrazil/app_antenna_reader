@@ -67,6 +67,16 @@ firmware (handshake, sessão cifrada, LOTE/ACK) com a mesma cripto.
 | `sync/SmartboxApi.kt` | cadastro do módulo no backend com a credencial do aparelho |
 | `ui/SmartboxSearchActivity.kt` | tela de técnico Buscar + Cadastrar (Configurações → Smartbox) |
 
+### MTU: o app não pede
+
+A conexão fica no MTU padrão (23, partes de 20 B). Com o pedido de 517, o Bluetooth do
+Android 14/15 aceita, a smartbox manda partes de 514 B e o próprio Android descarta
+notificação acima de 512 B (`GATT_MAX_ATTR_LEN`), sem avisar o app. A parte 0 some e o
+download quebra com `Parte fora de ordem (1)` sempre que o lote passa de ~25 leituras.
+Pedir um valor menor não adianta, porque esse stack troca qualquer pedido por 517. Custo:
+~500 leituras em ~7 s, igual em todo Android. Em novembro de 2026 foram 98 falhas assim,
+todas em Android 15.
+
 ### Prioridade da leitura de brincos
 
 A leitura de brincos **sempre** tem prioridade. A regra fica em `RadioPolicy.decide`:

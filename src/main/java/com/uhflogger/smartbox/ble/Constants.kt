@@ -45,8 +45,8 @@ object SmartboxProtocol {
     const val MAX_WIRE_MESSAGE = MAX_PLAIN_MESSAGE + GCM_TAG_LENGTH
     /** Cabeçalho do ATT (3 B) + o nosso (1 B). */
     const val PART_OVERHEAD = 4
+    /** MTU da conexão: o app não pede outro (ver SmartboxConnection.openSession). */
     const val DEFAULT_MTU = 23
-    const val REQUESTED_MTU = 517
 
     // ── Handshake (seção 4.5) ───────────────────────────────────────────────
     const val NONCE_LENGTH = 16
