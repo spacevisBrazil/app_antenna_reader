@@ -11,6 +11,8 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.uhflogger.backend.BackendSettings
+import com.uhflogger.backend.DeviceAuthManager
+import com.uhflogger.smartbox.collect.SmartboxCollector
 import com.uhflogger.smartbox.SmartboxPrefs
 import com.uhflogger.smartbox.data.RoomSmartboxRepository
 import java.util.concurrent.TimeUnit
@@ -35,7 +37,10 @@ class SmartboxUploadWorker(context: Context, params: WorkerParameters) : Worker(
             SmartboxPrefs.setLastUploadFarm(ctx, farmId)
         }
 
-        val summary = SmartboxUploader.uploadPending(farmId, repo, SmartboxApi.Backend(ctx)) { System.currentTimeMillis() }
+        refreshFarmsIfDue(ctx)
+        // A selecionada primeiro; depois as outras fazendas da conta (vagão de grupo de fazendas).
+        val farms = listOf(farmId) + (SmartboxCollector.allowedFarms(ctx) - farmId).sorted()
+        val summary = SmartboxUploader.uploadAllFarms(farms, repo, SmartboxApi.Backend(ctx)) { System.currentTimeMillis() }
         Log.i(
             TAG,
             "envio: ${summary.sentReadings} enviadas (${summary.accepted} aceitas), ${summary.rejectedReadings} recusadas, " +
@@ -45,9 +50,27 @@ class SmartboxUploadWorker(context: Context, params: WorkerParameters) : Worker(
         return if (summary.retryLater) Result.retry() else Result.success()
     }
 
+    /**
+     * A lista de fazendas da conta só era atualizada ao abrir a tela de
+     * configuração. A coleta depende dela (quais bebedouros baixar), então o
+     * envio a renova no máximo uma vez por hora. Falhar aqui não impede o envio:
+     * a lista em disco continua valendo.
+     */
+    private fun refreshFarmsIfDue(ctx: Context) {
+        val now = System.currentTimeMillis()
+        if (now - SmartboxPrefs.lastFarmsRefresh(ctx) < FARMS_REFRESH_MS) return
+        try {
+            val token = DeviceAuthManager.validAccessToken(ctx) ?: return
+            if (DeviceAuthManager.fetchFarms(ctx, token) != null) SmartboxPrefs.setLastFarmsRefresh(ctx, now)
+        } catch (e: Exception) {
+            Log.w(TAG, "não atualizou as fazendas: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
     companion object {
         private const val TAG = "SmartboxUploadWorker"
         private const val WORK_NAME = "smartbox_upload"
+        private const val FARMS_REFRESH_MS = 60 * 60_000L
 
         fun scheduleNow(context: Context) {
             val request = OneTimeWorkRequestBuilder<SmartboxUploadWorker>()

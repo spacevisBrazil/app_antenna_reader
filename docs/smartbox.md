@@ -114,9 +114,21 @@ Configurações → Smartbox → Coleta automática.
 | `collect/SmartboxCollector.kt` | laço da seção 7: procura → conecta → baixa → desconecta → respiro de 2 s. Cada sessão roda num Job filho (o corte do yield não mata o laço) e cede o rádio às telas de técnico (`hold`) |
 | `collect/AutoCollectRules.kt` | candidatas e pausas (§7.2/7.3), regra de ligar e regra do aviso de 24 h. Puro e testado |
 | `data/SmartboxDatabase.kt` | Room próprio (`smartbox.db`), separado do banco que já está em campo. Chave única (módulo, epc, porta, instante) + INSERT OR IGNORE; lote numa transação; pendente nunca é apagada; enviada some depois de 7 dias |
-| `sync/SmartboxUploader.kt` | §9.3: lotes de 250 e a classificação do firmware. Só sobe leitura de smartbox que anunciava a fazenda do aparelho. Puro e testado |
-| `sync/SmartboxUploadWorker.kt` | WorkManager: só com rede, um por vez, retry com backoff. Disparado no fim de cada descarga e quando a coleta liga |
+| `sync/SmartboxUploader.kt` | §9.3: lotes de 250 e a classificação do firmware. Cada leitura sobe para a fazenda da smartbox de onde veio (`uploadAllFarms`: uma rodada por fazenda; 401 numa não segura as outras). Puro e testado |
+| `sync/SmartboxUploadWorker.kt` | WorkManager: só com rede, um por vez, retry com backoff. Disparado no fim de cada descarga e quando a coleta liga. Renova a lista de fazendas da conta no máximo 1×/hora |
 | `ui/SmartboxCollectActivity.kt` | tela de progresso que trava a navegação (leitor parado) |
+
+### Vagão de grupo de fazendas
+
+A coleta automática baixa smartbox de **qualquer fazenda que a conta do aparelho acessa**
+(`users_farms` no servidor, a mesma lista do seletor e a mesma regra que autoriza o envio),
+mais a selecionada (`AutoCollectRules.allowedFarms`). Caso real: o vagão de trato do grupo
+Locks atende as fazendas 119, 120 e 122 com um aparelho só. A fazenda da leitura é a que a
+caixa informa no CHALLENGE, e o envio sobe cada leitura para a sua.
+
+Para liberar, basta vincular a conta do aparelho às fazendas na plataforma. O app pega a
+lista nova em até 1 h (ou ao abrir a configuração do servidor). As telas de técnico (Buscar,
+Baixar, Configurar) continuam usando só a fazenda selecionada (decisão H4).
 
 ### O que o operador vê
 

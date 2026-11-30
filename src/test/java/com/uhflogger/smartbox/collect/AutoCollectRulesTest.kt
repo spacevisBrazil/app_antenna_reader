@@ -14,6 +14,7 @@ import org.junit.Test
 class AutoCollectRulesTest {
     private val now = 10_000_000L
     private val farm = 85L
+    private val mine = setOf(farm)
 
     private fun box(
         id: String = "AAAAAA000001",
@@ -52,16 +53,16 @@ class AutoCollectRulesTest {
 
     @Test
     fun `bloqueios na ordem da secao 7_2`() {
-        assertEquals(Block.GONE, AutoCollectRules.blockReason(box(seenAt = now - 12_001), farm, null, now))
-        assertEquals(Block.GONE, AutoCollectRules.blockReason(box(seenAt = now - 10), farm, AutoCollectRules.Pause(0, 0, now - 10), now))
-        assertEquals(Block.PROTOCOL, AutoCollectRules.blockReason(box(proto = 3), farm, null, now))
-        assertEquals(Block.OTHER_FARM, AutoCollectRules.blockReason(box(farmId = 0), farm, null, now))
-        assertEquals(Block.OTHER_FARM, AutoCollectRules.blockReason(box(farmId = 7), farm, null, now))
-        assertEquals(Block.CONFIG_MODE, AutoCollectRules.blockReason(box(state = 1), farm, null, now))
-        assertEquals(Block.PAUSED, AutoCollectRules.blockReason(box(), farm, AutoCollectRules.Pause(now + 1, 0, now - 20_000), now))
-        assertEquals(Block.NO_READINGS, AutoCollectRules.blockReason(box(pending = 0), farm, null, now))
-        assertEquals(Block.WEAK_SIGNAL, AutoCollectRules.blockReason(box(rssi = -91), farm, null, now))
-        assertNull(AutoCollectRules.blockReason(box(rssi = -90), farm, null, now))
+        assertEquals(Block.GONE, AutoCollectRules.blockReason(box(seenAt = now - 12_001), mine, null, now))
+        assertEquals(Block.GONE, AutoCollectRules.blockReason(box(seenAt = now - 10), mine, AutoCollectRules.Pause(0, 0, now - 10), now))
+        assertEquals(Block.PROTOCOL, AutoCollectRules.blockReason(box(proto = 3), mine, null, now))
+        assertEquals(Block.OTHER_FARM, AutoCollectRules.blockReason(box(farmId = 0), mine, null, now))
+        assertEquals(Block.OTHER_FARM, AutoCollectRules.blockReason(box(farmId = 7), mine, null, now))
+        assertEquals(Block.CONFIG_MODE, AutoCollectRules.blockReason(box(state = 1), mine, null, now))
+        assertEquals(Block.PAUSED, AutoCollectRules.blockReason(box(), mine, AutoCollectRules.Pause(now + 1, 0, now - 20_000), now))
+        assertEquals(Block.NO_READINGS, AutoCollectRules.blockReason(box(pending = 0), mine, null, now))
+        assertEquals(Block.WEAK_SIGNAL, AutoCollectRules.blockReason(box(rssi = -91), mine, null, now))
+        assertNull(AutoCollectRules.blockReason(box(rssi = -90), mine, null, now))
     }
 
     @Test
@@ -70,9 +71,9 @@ class AutoCollectRulesTest {
         val b = box("B00000000002", pending = 900, rssi = -80)
         val c = box("C00000000003", pending = 10, rssi = -85, state = 0b0100_0000)
         val d = box("D00000000004", pending = 900, rssi = -40)
-        assertEquals("C00000000003", AutoCollectRules.pickCandidate(listOf(a, b, c, d), farm, emptyMap(), now)?.adv?.moduleId)
-        assertEquals("D00000000004", AutoCollectRules.pickCandidate(listOf(a, b, d), farm, emptyMap(), now)?.adv?.moduleId)
-        assertNull(AutoCollectRules.pickCandidate(listOf(box(farmId = 7)), farm, emptyMap(), now))
+        assertEquals("C00000000003", AutoCollectRules.pickCandidate(listOf(a, b, c, d), mine, emptyMap(), now)?.adv?.moduleId)
+        assertEquals("D00000000004", AutoCollectRules.pickCandidate(listOf(a, b, d), mine, emptyMap(), now)?.adv?.moduleId)
+        assertNull(AutoCollectRules.pickCandidate(listOf(box(farmId = 7)), mine, emptyMap(), now))
     }
 
     @Test
@@ -99,5 +100,23 @@ class AutoCollectRulesTest {
         assertEquals("12 s", AutoCollectRules.formatEta(12))
         assertEquals("3 min", AutoCollectRules.formatEta(200))
         assertEquals("1 h 05 min", AutoCollectRules.formatEta(3_900))
+    }
+
+    @Test
+    fun `fazendas do aparelho sao as da conta mais a selecionada, sem zero`() {
+        assertEquals(setOf(119L, 120L, 122L), AutoCollectRules.allowedFarms(119, listOf(119, 120, 122)))
+        assertEquals(setOf(119L, 120L), AutoCollectRules.allowedFarms(119, listOf(120)))
+        assertEquals(setOf(120L), AutoCollectRules.allowedFarms(0, listOf(120, 0)))
+        assertEquals(emptySet<Long>(), AutoCollectRules.allowedFarms(0, emptyList()))
+    }
+
+    @Test
+    fun `vagao de grupo coleta caixa de qualquer fazenda do grupo`() {
+        val locks = setOf(119L, 120L, 122L)
+        assertNull(AutoCollectRules.blockReason(box(farmId = 120), locks, null, now))
+        assertNull(AutoCollectRules.blockReason(box(farmId = 122), locks, null, now))
+        assertEquals(Block.OTHER_FARM, AutoCollectRules.blockReason(box(farmId = 65), locks, null, now))
+        assertEquals(Block.OTHER_FARM, AutoCollectRules.blockReason(box(farmId = 0), locks, null, now))
+        assertEquals("AAAAAA000001", AutoCollectRules.pickCandidate(listOf(box(farmId = 122)), locks, emptyMap(), now)?.adv?.moduleId)
     }
 }

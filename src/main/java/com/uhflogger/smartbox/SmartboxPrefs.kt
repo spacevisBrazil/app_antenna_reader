@@ -10,6 +10,7 @@ object SmartboxPrefs {
     private const val KEY_LAST_UPLOAD_FARM = "last_upload_farm"
     private const val KEY_LAST_UPLOAD_TEXT = "last_upload_text"
     private const val KEY_LAST_UPLOAD_AT = "last_upload_at"
+    private const val KEY_LAST_FARMS_REFRESH = "last_farms_refresh"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -30,6 +31,10 @@ object SmartboxPrefs {
             .putLong(KEY_LAST_UPLOAD_AT, System.currentTimeMillis())
             .apply()
     }
+
+    fun lastFarmsRefresh(context: Context): Long = prefs(context).getLong(KEY_LAST_FARMS_REFRESH, 0)
+
+    fun setLastFarmsRefresh(context: Context, at: Long) = prefs(context).edit().putLong(KEY_LAST_FARMS_REFRESH, at).apply()
 
     fun lastUploadText(context: Context): String? = prefs(context).getString(KEY_LAST_UPLOAD_TEXT, null)
 }

@@ -68,7 +68,11 @@ class FakeBackend : SmartboxBackend {
         return HttpOutcome(status, "HTTP $status")
     }
 
+    /** Fazenda de cada envio, separado de [calls] para não mudar o roteiro dos testes antigos. */
+    val sentTo = mutableListOf<Pair<Long, String>>()
+
     override fun sendVisits(farmId: Long, moduleId: String, readings: List<PendingReading>): HttpOutcome {
+        sentTo += farmId to moduleId
         calls += "send $moduleId ${readings.size}"
         val status = sendScript[moduleId]?.removeFirstOrNull() ?: 201
         return HttpOutcome(status, "HTTP $status", if (status in 200..299) readings.size else 0)
@@ -198,5 +202,54 @@ class SmartboxUploaderTest {
         val again = repo.persistBatch("M1", farm, (1..3).map { Reading("E%04d".format(it), 1, -60, 1_762_000_000L + it) }, 0)
         assertEquals(0, again)
         assertEquals(3, repo.pending("M1"))
+    }
+
+    private fun locksRepo() = FakeRepo().apply {
+        persistBatch("A119", 119, listOf(Reading("E1", 1, -60, 1), Reading("E2", 1, -60, 2)), 0)
+        persistBatch("B120", 120, listOf(Reading("E3", 1, -60, 3)), 0)
+        persistBatch("C122", 122, listOf(Reading("E4", 1, -60, 4)), 0)
+        persistBatch("D065", 65, listOf(Reading("E5", 1, -60, 5)), 0)
+    }
+
+    @Test
+    fun `vagao de grupo sobe cada caixa para a fazenda dela`() {
+        val repo = locksRepo()
+        val api = FakeBackend()
+        val s = SmartboxUploader.uploadAllFarms(listOf(119L, 120L, 122L), repo, api) { 1L }
+        assertEquals(listOf(119L to "A119", 120L to "B120", 122L to "C122"), api.sentTo)
+        assertEquals(4, s.sentReadings)
+        assertEquals(1, s.otherFarmPending)
+        assertEquals(1, repo.pending("D065"))
+        assertEquals(120L, repo.registered["B120"])
+        assertNull(s.stoppedBecause)
+    }
+
+    @Test
+    fun `401 numa fazenda nao segura as outras`() {
+        val repo = locksRepo()
+        val api = FakeBackend().apply { registerScript["B120"] = ArrayDeque(listOf(401)) }
+        val s = SmartboxUploader.uploadAllFarms(listOf(119L, 120L, 122L), repo, api) { 1L }
+        assertEquals(listOf(119L to "A119", 122L to "C122"), api.sentTo)
+        assertEquals(1, repo.pending("B120"))
+        assertTrue(s.stoppedBecause!!.startsWith("fazenda 120:"))
+        assertFalse(s.retryLater)
+    }
+
+    @Test
+    fun `sem rede para todas as fazendas e tenta depois`() {
+        val repo = locksRepo()
+        val api = FakeBackend().apply { sendScript["A119"] = ArrayDeque(listOf(0)) }
+        val s = SmartboxUploader.uploadAllFarms(listOf(119L, 120L, 122L), repo, api) { 1L }
+        assertEquals(listOf(119L to "A119"), api.sentTo)
+        assertTrue(s.retryLater)
+        assertEquals(1, repo.pending("C122"))
+    }
+
+    @Test
+    fun `sem fazenda nao envia nada`() {
+        val api = FakeBackend()
+        val s = SmartboxUploader.uploadAllFarms(emptyList(), locksRepo(), api) { 1L }
+        assertTrue(api.calls.isEmpty())
+        assertEquals(0, s.sentReadings)
     }
 }
