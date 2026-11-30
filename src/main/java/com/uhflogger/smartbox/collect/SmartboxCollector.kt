@@ -176,7 +176,7 @@ object SmartboxCollector {
                 Log.i(TAG, "coleta desligada (chave/fazenda/preferência/permissão)")
                 return
             }
-            maybeHeartbeat(allowedFarms(context))
+            maybeHeartbeat(context, allowedFarms(context))
             if (holds.get() > 0) {
                 releaseScan()
                 _state.update { it.copy(phase = Phase.PAUSED_FOR_TECHNICIAN, moduleId = null) }
@@ -319,10 +319,12 @@ object SmartboxCollector {
         }
     }
 
-    private fun maybeHeartbeat(farms: Set<Long>) {
+    private fun maybeHeartbeat(context: Context, farms: Set<Long>) {
         val now = System.currentTimeMillis()
         if (!CollectorTelemetry.shouldHeartbeat(lastHeartbeatAt, now)) return
         lastHeartbeatAt = now
+        // Fazenda vinculada ao aparelho depois que a coleta subiu chega por aqui.
+        SmartboxUploadWorker.scheduleFarmsRefreshIfDue(context)
         val adv = SmartboxScanner.advReceived
         val starts = SmartboxScanner.scanStarts
         val nearby = SmartboxScanner.nearby.value.values

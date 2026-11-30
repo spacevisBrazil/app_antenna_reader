@@ -58,7 +58,7 @@ class SmartboxUploadWorker(context: Context, params: WorkerParameters) : Worker(
      */
     private fun refreshFarmsIfDue(ctx: Context) {
         val now = System.currentTimeMillis()
-        if (now - SmartboxPrefs.lastFarmsRefresh(ctx) < FARMS_REFRESH_MS) return
+        if (!isFarmsRefreshDue(SmartboxPrefs.lastFarmsRefresh(ctx), now)) return
         try {
             val token = DeviceAuthManager.validAccessToken(ctx) ?: return
             if (DeviceAuthManager.fetchFarms(ctx, token) != null) SmartboxPrefs.setLastFarmsRefresh(ctx, now)
@@ -70,7 +70,20 @@ class SmartboxUploadWorker(context: Context, params: WorkerParameters) : Worker(
     companion object {
         private const val TAG = "SmartboxUploadWorker"
         private const val WORK_NAME = "smartbox_upload"
-        private const val FARMS_REFRESH_MS = 60 * 60_000L
+        const val FARMS_REFRESH_MS = 60 * 60_000L
+
+        fun isFarmsRefreshDue(lastRefreshAt: Long, now: Long): Boolean = now - lastRefreshAt >= FARMS_REFRESH_MS
+
+        /**
+         * Chamado pelo laço da coleta (heartbeat de 15 min). Sem isto a lista de
+         * fazendas só se renovava quando o envio rodava — ao subir a coleta e
+         * depois de uma descarga —, e um vagão com o app aberto por dias, sem
+         * coletar justamente porque a fazenda nova não estava na lista, nunca a
+         * receberia. Agenda o envio, que renova a lista antes de enviar.
+         */
+        fun scheduleFarmsRefreshIfDue(context: Context) {
+            if (isFarmsRefreshDue(SmartboxPrefs.lastFarmsRefresh(context), System.currentTimeMillis())) scheduleNow(context)
+        }
 
         fun scheduleNow(context: Context) {
             val request = OneTimeWorkRequestBuilder<SmartboxUploadWorker>()

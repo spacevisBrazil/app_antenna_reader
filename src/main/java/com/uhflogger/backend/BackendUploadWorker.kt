@@ -222,9 +222,16 @@ class BackendUploadWorker(
             put("config", DeviceIdentity.captureConfig(context))
         }
 
-        val url = "${BackendSettings.getBaseUrl(context)}/api/antenna/v1/farms/" +
-                "$farmId/captures"
-        val response = BackendApi.post(url, body, DeviceAuthManager.authHeaders(token, farmId))
+        // Captura do APARELHO (CaptureRoutes): o servidor separa cada leitura
+        // pela fazenda do animal. O `farmid` do cabeçalho é ignorado nessa rota.
+        val url = CaptureRoutes.open(BackendSettings.getBaseUrl(context))
+        var response = BackendApi.post(url, body, DeviceAuthManager.authHeaders(token, farmId))
+        // Conta que não é de aparelho (ativação antiga por usuário/senha): o
+        // servidor exige as fazendas. Vai a deste arquivo, como na rota antiga.
+        if (CaptureRoutes.needsFarmIds(response.status, response.json()?.optString("i18n"))) {
+            body.put("farm_ids", JSONArray().put(farmId))
+            response = BackendApi.post(url, body, DeviceAuthManager.authHeaders(token, farmId))
+        }
 
         if (!response.isSuccess) {
             Log.w(TAG, "Não abriu captura de ${file.name} (${response.status})")
@@ -249,8 +256,7 @@ class BackendUploadWorker(
         farmId   : Int,
     ): Boolean {
         val body = JSONObject().put("readings", JSONArray(batch))
-        val url = "${BackendSettings.getBaseUrl(context)}/api/antenna/v1/farms/" +
-                "$farmId/captures/$captureId/readings/batch"
+        val url = CaptureRoutes.batch(BackendSettings.getBaseUrl(context), captureId)
 
         val response = BackendApi.post(url, body, DeviceAuthManager.authHeaders(token, farmId))
         if (!response.isSuccess) {
@@ -270,8 +276,7 @@ class BackendUploadWorker(
     }
 
     private fun closeCapture(captureId: String, token: String, farmId: Int): Boolean {
-        val url = "${BackendSettings.getBaseUrl(context)}/api/antenna/v1/farms/" +
-                "$farmId/captures/$captureId/close"
+        val url = CaptureRoutes.close(BackendSettings.getBaseUrl(context), captureId)
         val response = BackendApi.post(url, JSONObject(), DeviceAuthManager.authHeaders(token, farmId))
         if (!response.isSuccess) {
             Log.w(TAG, "Não fechou a captura $captureId (${response.status})")
