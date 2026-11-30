@@ -2,6 +2,7 @@ package com.uhflogger.smartbox.collect
 
 import android.content.Context
 import android.util.Log
+import com.uhflogger.analytics.Analytics
 import com.uhflogger.backend.BackendSettings
 import com.uhflogger.smartbox.SmartboxPrefs
 import com.uhflogger.smartbox.ble.DownloadControl
@@ -89,6 +90,13 @@ object SmartboxCollector {
     private var lastStaleCheck = 0L
     private var releaseScan: (() -> Unit)? = null
 
+    // Telemetria do laço (CollectorTelemetry). Só o laço mexe nisto.
+    private val seenReports = HashMap<String, CollectorTelemetry.SeenReport>()
+    private var startedAt = 0L
+    private var lastHeartbeatAt = 0L
+    private var lastAdvCount = 0L
+    private var lastScanStarts = 0L
+
     fun isEnabled(context: Context): Boolean = AutoCollectRules.shouldRun(
         keyConfigured = FieldKey.isConfigured,
         farmId = BackendSettings.getFarmId(context),
@@ -101,11 +109,25 @@ object SmartboxCollector {
         if (loopJob?.isActive == true) return
         val app = context.applicationContext
         loopJob = scope.launch {
+            val runStartedAt = System.currentTimeMillis()
+            startedAt = runStartedAt
+            lastHeartbeatAt = runStartedAt
+            lastAdvCount = SmartboxScanner.advReceived
+            lastScanStarts = SmartboxScanner.scanStarts
+            seenReports.clear()
+            Analytics.track(CollectorTelemetry.EVENT_STARTED, CollectorTelemetry.started(ReaderRadio.current().telemetry))
+            var stopReason = CollectorTelemetry.StopReason.STOPPED
             try {
                 loop(app)
+                // loop() só volta sozinho quando a coleta deixa de estar habilitada.
+                stopReason = CollectorTelemetry.StopReason.DISABLED
             } finally {
                 withContext(Dispatchers.Main.immediate + kotlinx.coroutines.NonCancellable) { releaseScanNow() }
                 _state.update { State(stale = it.stale) }
+                Analytics.track(
+                    CollectorTelemetry.EVENT_STOPPED,
+                    CollectorTelemetry.stopped(stopReason, System.currentTimeMillis() - runStartedAt, ReaderRadio.current().telemetry),
+                )
             }
         }
     }
@@ -148,6 +170,7 @@ object SmartboxCollector {
                 Log.i(TAG, "coleta desligada (chave/fazenda/preferência/permissão)")
                 return
             }
+            maybeHeartbeat(BackendSettings.getFarmId(context).toLong())
             if (holds.get() > 0) {
                 releaseScan()
                 _state.update { it.copy(phase = Phase.PAUSED_FOR_TECHNICIAN, moduleId = null) }
@@ -168,6 +191,8 @@ object SmartboxCollector {
             val nearby = SmartboxScanner.nearby.value.values
             recordSeen(repo, nearby, farmId, now)
             refreshStale(repo, now)
+            val mode = if (decision == RadioDecision.FOREGROUND) CollectMode.BLOCKING else CollectMode.BACKGROUND
+            reportSeen(nearby, farmId, mode, now)
 
             val box = AutoCollectRules.pickCandidate(nearby, farmId, pauses, now)
             if (box == null) {
@@ -175,7 +200,7 @@ object SmartboxCollector {
                 delay(PICK_INTERVAL_MS)
                 continue
             }
-            collectOnce(context, repo, box, farmId, if (decision == RadioDecision.FOREGROUND) CollectMode.BLOCKING else CollectMode.BACKGROUND)
+            collectOnce(context, repo, box, farmId, mode)
             delay(BREATH_MS)
         }
     }
@@ -272,6 +297,43 @@ object SmartboxCollector {
             val readerClaimsRadio = ReaderRadio.decision() == RadioDecision.BLOCK
             if (readerClaimsRadio && SmartboxConnection.yieldForCapture(SmartboxTelemetry.YieldTrigger.READER_RECONNECT)) return
         }
+    }
+
+    /** Uma linha por caixa vista com o veredito das regras (limitada por [CollectorTelemetry.shouldReportSeen]). */
+    private fun reportSeen(nearby: Collection<NearbySmartbox>, farmId: Long, mode: CollectMode, now: Long) {
+        if (nearby.isEmpty()) return
+        val readerState = ReaderRadio.current().telemetry
+        for (box in nearby) {
+            val moduleId = box.adv.moduleId
+            val verdict = CollectorTelemetry.verdict(AutoCollectRules.blockReason(box, farmId, pauses[moduleId], now))
+            if (!CollectorTelemetry.shouldReportSeen(seenReports[moduleId], verdict, now)) continue
+            seenReports[moduleId] = CollectorTelemetry.SeenReport(verdict, now)
+            Analytics.track(CollectorTelemetry.EVENT_SEEN, CollectorTelemetry.seen(box, farmId, verdict, readerState, mode.telemetry, now))
+        }
+    }
+
+    private fun maybeHeartbeat(farmId: Long) {
+        val now = System.currentTimeMillis()
+        if (!CollectorTelemetry.shouldHeartbeat(lastHeartbeatAt, now)) return
+        lastHeartbeatAt = now
+        val adv = SmartboxScanner.advReceived
+        val starts = SmartboxScanner.scanStarts
+        val nearby = SmartboxScanner.nearby.value.values
+        Analytics.track(
+            CollectorTelemetry.EVENT_HEARTBEAT,
+            CollectorTelemetry.heartbeat(
+                phase = _state.value.phase.name,
+                scannerStatus = SmartboxScanner.status.value.name,
+                readerState = ReaderRadio.current().telemetry,
+                nearbyCount = nearby.size,
+                ownFarmNearby = nearby.count { it.adv.farmId == farmId },
+                advReceived = adv - lastAdvCount,
+                scanStarts = starts - lastScanStarts,
+                runningMs = now - startedAt,
+            ),
+        )
+        lastAdvCount = adv
+        lastScanStarts = starts
     }
 
     private suspend fun recordSeen(repo: SmartboxRepository, nearby: Collection<NearbySmartbox>, farmId: Long, now: Long) {
