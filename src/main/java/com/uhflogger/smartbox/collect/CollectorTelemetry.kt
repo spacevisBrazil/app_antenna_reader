@@ -48,7 +48,7 @@ object CollectorTelemetry {
 
     fun seen(
         box: NearbySmartbox,
-        myFarmId: Long,
+        myFarms: Set<Long>,
         verdict: String,
         readerState: String,
         collectMode: String,
@@ -59,7 +59,7 @@ object CollectorTelemetry {
             "module_id" to box.adv.moduleId,
             "verdict" to verdict,
             "box_farm_id" to box.adv.farmId,
-            "my_farm_id" to myFarmId,
+            "my_farm_ids" to myFarms.sorted().joinToString(","),
             "pending" to box.adv.pending,
             "rssi_dbm" to box.rssi,
             "adv_age_ms" to (now - box.seenAt).coerceAtLeast(0),

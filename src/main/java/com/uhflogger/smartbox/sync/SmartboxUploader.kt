@@ -40,7 +40,8 @@ data class UploadSummary(
  *   400 / 422        → recusado (reenviar travaria a fila)
  *   401              → a impl. já renovou e repetiu; ainda 401 = para tudo.
  *                      Inclui "Unauthorized to manage this farm" do farmValidator:
- *                      como TODO módulo aqui é da mesma fazenda, parar é o certo.
+ *                      como TODO módulo aqui é da mesma fazenda, parar é o certo
+ *                      (o [uploadAllFarms] segue para a próxima fazenda).
  *   404              → módulo não cadastrado: cadastra e reenvia UMA vez (por lote)
  *   403 / outro 4xx  → deixa pendente, segue para o próximo módulo
  *   408/429/5xx/rede → deixa pendente e PARA o envio
@@ -136,5 +137,36 @@ object SmartboxUploader {
             stopped = e
         }
         return UploadSummary(sent, accepted, rejected, otherFarm, errors, stopped?.reason, stopped?.retry ?: false)
+    }
+
+    /**
+     * Envio para cada fazenda do aparelho, uma por vez ([farms] na ordem dada).
+     * Cada fazenda é um [uploadPending] independente: 401 numa (sem acesso
+     * àquela fazenda) não segura as outras. Rede/servidor fora para tudo,
+     * porque as próximas falhariam igual.
+     */
+    fun uploadAllFarms(farms: List<Long>, repo: SmartboxRepository, api: SmartboxBackend, now: () -> Long): UploadSummary {
+        if (farms.isEmpty()) return UploadSummary(0, 0, 0, 0, emptyList(), null, false)
+        var sent = 0
+        var accepted = 0
+        var rejected = 0
+        val errors = mutableListOf<String>()
+        val stops = mutableListOf<String>()
+        var retry = false
+        for (farm in farms) {
+            val s = uploadPending(farm, repo, api, now)
+            sent += s.sentReadings
+            accepted += s.accepted
+            rejected += s.rejectedReadings
+            errors += s.errors.map { "fazenda $farm: $it" }
+            s.stoppedBecause?.let { stops += "fazenda $farm: $it" }
+            if (s.retryLater) {
+                retry = true
+                break
+            }
+        }
+        // Paradas de verdade: pendentes de fazenda que o aparelho não acessa.
+        val otherFarm = repo.countPendingOtherFarms(farms.first()) - farms.drop(1).sumOf { repo.countPending(it) }
+        return UploadSummary(sent, accepted, rejected, otherFarm, errors, stops.takeIf { it.isNotEmpty() }?.joinToString("; "), retry)
     }
 }

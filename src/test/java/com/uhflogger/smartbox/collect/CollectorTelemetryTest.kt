@@ -40,11 +40,11 @@ class CollectorTelemetryTest {
 
     @Test
     fun `seen leva fazenda da caixa e do aparelho, pendentes, sinal e estado do leitor`() {
-        val p = CollectorTelemetry.seen(box(farmId = 65, state = 1), 119, "other_farm", "bt_capturing", "background", now)
+        val p = CollectorTelemetry.seen(box(farmId = 65, state = 1), setOf(122L, 119L, 120L), "other_farm", "bt_capturing", "background", now)
         assertEquals("80F3DA62E368", p["module_id"])
         assertEquals("other_farm", p["verdict"])
         assertEquals(65L, p["box_farm_id"])
-        assertEquals(119L, p["my_farm_id"])
+        assertEquals("119,120,122", p["my_farm_ids"])
         assertEquals(42, p["pending"])
         assertEquals(-70, p["rssi_dbm"])
         assertEquals(300L, p["adv_age_ms"])

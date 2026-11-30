@@ -97,6 +97,12 @@ object SmartboxCollector {
     private var lastAdvCount = 0L
     private var lastScanStarts = 0L
 
+    /** Fazendas cujas caixas este aparelho coleta ([AutoCollectRules.allowedFarms]). */
+    fun allowedFarms(context: Context): Set<Long> = AutoCollectRules.allowedFarms(
+        BackendSettings.getFarmId(context),
+        BackendSettings.getFarms(context).map { it.first },
+    )
+
     fun isEnabled(context: Context): Boolean = AutoCollectRules.shouldRun(
         keyConfigured = FieldKey.isConfigured,
         farmId = BackendSettings.getFarmId(context),
@@ -170,7 +176,7 @@ object SmartboxCollector {
                 Log.i(TAG, "coleta desligada (chave/fazenda/preferência/permissão)")
                 return
             }
-            maybeHeartbeat(BackendSettings.getFarmId(context).toLong())
+            maybeHeartbeat(allowedFarms(context))
             if (holds.get() > 0) {
                 releaseScan()
                 _state.update { it.copy(phase = Phase.PAUSED_FOR_TECHNICIAN, moduleId = null) }
@@ -186,21 +192,21 @@ object SmartboxCollector {
                 continue
             }
             requestScan(context)
-            val farmId = BackendSettings.getFarmId(context).toLong()
+            val farms = allowedFarms(context)
             val now = System.currentTimeMillis()
             val nearby = SmartboxScanner.nearby.value.values
-            recordSeen(repo, nearby, farmId, now)
+            recordSeen(repo, nearby, farms, now)
             refreshStale(repo, now)
             val mode = if (decision == RadioDecision.FOREGROUND) CollectMode.BLOCKING else CollectMode.BACKGROUND
-            reportSeen(nearby, farmId, mode, now)
+            reportSeen(nearby, farms, mode, now)
 
-            val box = AutoCollectRules.pickCandidate(nearby, farmId, pauses, now)
+            val box = AutoCollectRules.pickCandidate(nearby, farms, pauses, now)
             if (box == null) {
                 _state.update { it.copy(phase = Phase.SEARCHING, mode = null, moduleId = null) }
                 delay(PICK_INTERVAL_MS)
                 continue
             }
-            collectOnce(context, repo, box, farmId, mode)
+            collectOnce(context, repo, box, farms, mode)
             delay(BREATH_MS)
         }
     }
@@ -212,7 +218,7 @@ object SmartboxCollector {
     }
 
     /** Uma tentativa numa caixa. Sempre desconecta (o withSession garante). */
-    private suspend fun collectOnce(context: Context, repo: SmartboxRepository, box: NearbySmartbox, farmId: Long, mode: CollectMode) {
+    private suspend fun collectOnce(context: Context, repo: SmartboxRepository, box: NearbySmartbox, farms: Set<Long>, mode: CollectMode) {
         val moduleId = box.adv.moduleId
         val control = DownloadControl()
         _state.update {
@@ -236,11 +242,12 @@ object SmartboxCollector {
                         when {
                             open.challenge.mode != SmartboxMode.OPERATION -> Attempt.ConfigMode
                             // O anúncio pode estar velho: a fazenda que vale é a do CHALLENGE.
-                            open.challenge.farmId != farmId -> Attempt.OtherFarm
+                            open.challenge.farmId !in farms -> Attempt.OtherFarm
                             else -> {
                                 _state.update { it.copy(phase = Phase.DOWNLOADING, total = open.challenge.pending) }
                                 Attempt.Done(
-                                    SmartboxDownloads.run(open, moduleId, farmId, repo, control) { p ->
+                                    // Leituras gravadas na fazenda da caixa: o envio sobe cada uma para a sua.
+                                    SmartboxDownloads.run(open, moduleId, open.challenge.farmId, repo, control) { p ->
                                         _state.update {
                                             it.copy(
                                                 received = p.received,
@@ -300,19 +307,19 @@ object SmartboxCollector {
     }
 
     /** Uma linha por caixa vista com o veredito das regras (limitada por [CollectorTelemetry.shouldReportSeen]). */
-    private fun reportSeen(nearby: Collection<NearbySmartbox>, farmId: Long, mode: CollectMode, now: Long) {
+    private fun reportSeen(nearby: Collection<NearbySmartbox>, farms: Set<Long>, mode: CollectMode, now: Long) {
         if (nearby.isEmpty()) return
         val readerState = ReaderRadio.current().telemetry
         for (box in nearby) {
             val moduleId = box.adv.moduleId
-            val verdict = CollectorTelemetry.verdict(AutoCollectRules.blockReason(box, farmId, pauses[moduleId], now))
+            val verdict = CollectorTelemetry.verdict(AutoCollectRules.blockReason(box, farms, pauses[moduleId], now))
             if (!CollectorTelemetry.shouldReportSeen(seenReports[moduleId], verdict, now)) continue
             seenReports[moduleId] = CollectorTelemetry.SeenReport(verdict, now)
-            Analytics.track(CollectorTelemetry.EVENT_SEEN, CollectorTelemetry.seen(box, farmId, verdict, readerState, mode.telemetry, now))
+            Analytics.track(CollectorTelemetry.EVENT_SEEN, CollectorTelemetry.seen(box, farms, verdict, readerState, mode.telemetry, now))
         }
     }
 
-    private fun maybeHeartbeat(farmId: Long) {
+    private fun maybeHeartbeat(farms: Set<Long>) {
         val now = System.currentTimeMillis()
         if (!CollectorTelemetry.shouldHeartbeat(lastHeartbeatAt, now)) return
         lastHeartbeatAt = now
@@ -326,7 +333,7 @@ object SmartboxCollector {
                 scannerStatus = SmartboxScanner.status.value.name,
                 readerState = ReaderRadio.current().telemetry,
                 nearbyCount = nearby.size,
-                ownFarmNearby = nearby.count { it.adv.farmId == farmId },
+                ownFarmNearby = nearby.count { it.adv.farmId in farms },
                 advReceived = adv - lastAdvCount,
                 scanStarts = starts - lastScanStarts,
                 runningMs = now - startedAt,
@@ -336,8 +343,8 @@ object SmartboxCollector {
         lastScanStarts = starts
     }
 
-    private suspend fun recordSeen(repo: SmartboxRepository, nearby: Collection<NearbySmartbox>, farmId: Long, now: Long) {
-        val mine = nearby.filter { it.adv.farmId == farmId && now - (lastSeenWrite[it.adv.moduleId] ?: 0) >= SEEN_WRITE_INTERVAL_MS }
+    private suspend fun recordSeen(repo: SmartboxRepository, nearby: Collection<NearbySmartbox>, farms: Set<Long>, now: Long) {
+        val mine = nearby.filter { it.adv.farmId in farms && now - (lastSeenWrite[it.adv.moduleId] ?: 0) >= SEEN_WRITE_INTERVAL_MS }
         if (mine.isEmpty()) return
         mine.forEach { lastSeenWrite[it.adv.moduleId] = now }
         withContext(Dispatchers.IO) {
