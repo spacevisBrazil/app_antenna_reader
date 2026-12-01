@@ -40,13 +40,17 @@ class MasterSyncTest {
     private fun get(text: String, status: Int = Status.OK) = Response(Op.GET_CONFIG, status, Bytes.ascii(text))
     private fun set(status: Int = Status.OK, text: String = "") = Response(Op.SET_CONFIG, status, Bytes.ascii(text))
 
-    private class Saved {
+    /** Banco de mentira com a mesma semântica do RoomMasterStore.updateBox: transforma o registro ATUAL. */
+    private class Saved(var rec: MasterBoxRecord? = null) {
         val list = mutableListOf<MasterBoxRecord>()
         val last get() = list.last()
+        val update: MasterUpdate = { t -> t(rec).also { rec = it; list += it } }
+        /** Uma tela gravando por fora (só os campos dela, sobre o atual). */
+        fun screen(t: (MasterBoxRecord?) -> MasterBoxRecord) { rec = t(rec) }
     }
 
     private suspend fun run(
-        box: FakeBox,
+        box: DownloadSession,
         saved: Saved,
         snap: MasterSnapshot = snapshot,
         stopAt: Int = Int.MAX_VALUE,
@@ -56,9 +60,11 @@ class MasterSyncTest {
         return MasterSync.run(
             session = box, moduleId = id, farmId = farm, advCfg = advCfg, snapshot = snap,
             now = { now }, shouldStop = { ++checks >= stopAt }, onStep = {},
-            save = { saved.list += it },
+            update = saved.update,
         )
     }
+
+    private fun snapWith(r: MasterBoxRecord) = snapshot.copy(boxes = mapOf((farm to id) to r))
 
     @Test
     fun `igual - le uma vez e nao escreve`() = runTest {
@@ -86,7 +92,7 @@ class MasterSyncTest {
                 return get(diffText)
             }
         }
-        val r = MasterSync.run(box, id, farm, 7, snapshot, { now }, { false }, {}, { saved.list += it })
+        val r = run(box, saved)
         assertEquals(MasterSync.Outcome.APPLIED, r.outcome)
         assertEquals(listOf("Potência"), r.fields)
         assertEquals(MasterState.APLICADA, saved.last.state)
@@ -127,8 +133,8 @@ class MasterSyncTest {
         val two = MasterRules.applying(MasterRules.applying(null, farm, id, master, 7, now - 2_000), farm, id, master, 7, now - 1_000)
             .copy(state = MasterState.APLICADA)
         val box = FakeBox(get(diffText))
-        val saved = Saved()
-        val r = run(box, saved, snapshot.copy(boxes = mapOf((farm to id) to two)))
+        val saved = Saved(two)
+        val r = run(box, saved, snapWith(two))
         assertEquals(MasterSync.Outcome.NOT_STUCK, r.outcome)
         assertEquals(MasterState.NAO_FICOU, saved.last.state)
         assertEquals(1, box.calls.size)
@@ -190,11 +196,110 @@ class MasterSyncTest {
     @Test
     fun `depois de aplicar - igual na conferencia vira igual`() = runTest {
         val applied = MasterRules.withState(MasterRules.applying(null, farm, id, master, 7, now - 1_000), farm, id, master, MasterState.APLICADA, null, now)
-        val saved = Saved()
-        val r = run(FakeBox(get(sameText)), saved, snapshot.copy(boxes = mapOf((farm to id) to applied)), advCfg = 8)
+        val saved = Saved(applied)
+        val r = run(FakeBox(get(sameText)), saved, snapWith(applied), advCfg = 8)
         assertEquals(MasterSync.Outcome.EQUAL, r.outcome)
         assertEquals(8, saved.last.cfgChecked)
         assertNull(saved.last.text)
+    }
+
+    @Test
+    fun `excecao marcada durante o SET - fica excecao e nenhum envio se perde`() = runTest {
+        // Um envio de 1 h atrás já gravado (D5); a tela marca exceção enquanto o SET está no ar.
+        val before = MasterRules.withState(MasterRules.applying(null, farm, id, master, 7, now - 3_600_000), farm, id, master, MasterState.APLICADA, null, now - 3_600_000)
+        val saved = Saved(before)
+        val box = object : DownloadSession {
+            val calls = mutableListOf<Int>()
+            override suspend fun call(op: Int, data: ByteArray, timeoutMs: Long): Response {
+                calls += op
+                if (op == Op.SET_CONFIG) {
+                    saved.screen { cur -> cur!!.copy(exception = true) }
+                    return set()
+                }
+                return get(diffText)
+            }
+        }
+        val r = run(box, saved, snapWith(before))
+        assertEquals(MasterSync.Outcome.APPLIED, r.outcome)
+        val final = saved.rec!!
+        assertTrue(final.exception)
+        assertEquals(MasterState.APLICADA, final.state)
+        assertEquals(listOf(now - 3_600_000, now), final.applications)
+    }
+
+    @Test
+    fun `tela grava excecao depois do aplicando - contador de envios nao perde a entrada`() = runTest {
+        val saved = Saved()
+        val box = object : DownloadSession {
+            override suspend fun call(op: Int, data: ByteArray, timeoutMs: Long): Response {
+                if (op == Op.SET_CONFIG) {
+                    // A tela leu a foto ANTES do aplicando; mesmo assim só muda a exceção sobre o atual.
+                    saved.screen { cur -> (cur ?: MasterBoxRecord(farm, id)).copy(exception = true) }
+                    return set()
+                }
+                return get(diffText)
+            }
+        }
+        run(box, saved)
+        assertEquals(listOf(now), saved.rec!!.applications)
+        assertTrue(saved.rec!!.exception)
+    }
+
+    @Test
+    fun `excecao ligada antes do SET - nao envia`() = runTest {
+        val saved = Saved()
+        val box = object : DownloadSession {
+            val calls = mutableListOf<Int>()
+            override suspend fun call(op: Int, data: ByteArray, timeoutMs: Long): Response {
+                calls += op
+                if (op == Op.GET_CONFIG) saved.screen { cur -> (cur ?: MasterBoxRecord(farm, id)).copy(exception = true) }
+                return if (op == Op.GET_CONFIG) get(diffText) else set()
+            }
+        }
+        val r = run(box, saved)
+        assertEquals(MasterSync.Outcome.STOPPED, r.outcome)
+        assertEquals(listOf(Op.GET_CONFIG), box.calls)
+        assertTrue(saved.rec!!.exception)
+        assertTrue(saved.rec!!.applications.isEmpty())
+    }
+
+    @Test
+    fun `outra conferencia gravou no meio - nao envia`() = runTest {
+        val saved = Saved()
+        val box = object : DownloadSession {
+            val calls = mutableListOf<Int>()
+            override suspend fun call(op: Int, data: ByteArray, timeoutMs: Long): Response {
+                calls += op
+                if (op == Op.GET_CONFIG) saved.screen { MasterRules.applying(it, farm, id, master, 7, now - 10) }
+                return if (op == Op.GET_CONFIG) get(diffText) else set()
+            }
+        }
+        assertEquals(MasterSync.Outcome.STOPPED, run(box, saved).outcome)
+        assertEquals(listOf(Op.GET_CONFIG), box.calls)
+        assertEquals(listOf(now - 10), saved.rec!!.applications)
+    }
+
+    @Test
+    fun `banco falha ao gravar aplicando - sem SET_CONFIG, desfecho de banco`() = runTest {
+        val box = FakeBox(get(diffText), set())
+        var writes = 0
+        val r = MasterSync.run(box, id, farm, 7, snapshot, { now }, { false }, {}) { t ->
+            writes++
+            throw IllegalStateException("disco cheio")
+        }
+        assertEquals(MasterSync.Outcome.STORE_ERROR, r.outcome)
+        assertEquals(listOf(Op.GET_CONFIG), box.calls.map { it.first })
+        assertTrue(r.storeError!!.contains("disco cheio"))
+        assertEquals(1, writes)
+    }
+
+    @Test
+    fun `banco falha depois do igual - o desfecho vale e a falha vai junto`() = runTest {
+        val r = MasterSync.run(FakeBox(get(sameText)), id, farm, 7, snapshot, { now }, { false }, {}) { _ ->
+            throw IllegalStateException("disco cheio")
+        }
+        assertEquals(MasterSync.Outcome.EQUAL, r.outcome)
+        assertTrue(r.storeError != null)
     }
 
     @Test

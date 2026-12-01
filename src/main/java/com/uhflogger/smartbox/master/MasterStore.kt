@@ -26,7 +26,14 @@ interface MasterStore {
 
     fun setAuto(farmId: Long, on: Boolean)
 
-    fun putBox(rec: MasterBoxRecord)
+    /**
+     * Atualização atômica do registro de UMA smartbox: [transform] recebe o
+     * registro ATUAL do banco (relido dentro da trava/transação, nunca de uma
+     * foto velha) e devolve o novo. Devolver o mesmo objeto = não grava.
+     * Quem escreve muda só os seus campos sobre o atual: a coleta nunca mexe em
+     * `exception`; as telas mexem só em `exception` ou nos campos de retry/limpar.
+     */
+    fun updateBox(farmId: Long, moduleId: String, transform: (MasterBoxRecord?) -> MasterBoxRecord): MasterBoxRecord
 }
 
 data class MasterSnapshot(
@@ -82,6 +89,9 @@ interface MasterDao {
     @Query("SELECT * FROM config_master_box")
     fun boxes(): List<ConfigMasterBoxEntity>
 
+    @Query("SELECT * FROM config_master_box WHERE fazenda = :farmId AND moduleId = :moduleId")
+    fun box(farmId: Long, moduleId: String): ConfigMasterBoxEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertMaster(row: ConfigMasterEntity)
 
@@ -92,6 +102,12 @@ interface MasterDao {
     fun upsertBox(row: ConfigMasterBoxEntity)
 }
 
+/**
+ * Versão 1. QUALQUER mudança de schema futura exige subir a versão com uma
+ * Migration de verdade (addMigrations); nunca fallbackToDestructiveMigration:
+ * apagaria a master e os registros (exceções e o contador de envios de D5).
+ * exportSchema fica desligado como nos outros bancos do app (sem pasta de schemas no build).
+ */
 @Database(entities = [ConfigMasterEntity::class, ConfigMasterBoxEntity::class], version = 1, exportSchema = false)
 abstract class MasterDatabase : RoomDatabase() {
     abstract fun dao(): MasterDao
@@ -173,9 +189,18 @@ class RoomMasterStore private constructor(private val db: MasterDatabase) : Mast
     }
 
     @Synchronized
-    override fun putBox(rec: MasterBoxRecord) {
-        dao.upsertBox(MasterRows.toEntity(rec))
-        cache = cache?.let { it.copy(boxes = it.boxes + ((rec.farmId to rec.moduleId) to rec)) }
+    override fun updateBox(farmId: Long, moduleId: String, transform: (MasterBoxRecord?) -> MasterBoxRecord): MasterBoxRecord {
+        var out: MasterBoxRecord? = null
+        db.runInTransaction {
+            val cur = dao.box(farmId, moduleId)?.let(MasterRows::toRecord)
+            val next = transform(cur)
+            require(next.farmId == farmId && next.moduleId == moduleId) { "registro de outra smartbox" }
+            if (next !== cur && next != cur) dao.upsertBox(MasterRows.toEntity(next))
+            out = next
+        }
+        val rec = out!!
+        cache = cache?.let { it.copy(boxes = it.boxes + ((farmId to moduleId) to rec)) }
+        return rec
     }
 
     companion object {

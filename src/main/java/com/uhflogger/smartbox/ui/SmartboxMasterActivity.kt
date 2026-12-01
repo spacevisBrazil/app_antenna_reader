@@ -299,19 +299,21 @@ class SmartboxMasterActivity : AppCompatActivity() {
             rec?.at?.let { listBox.addView(kit.text("Conferida em ${fmt.format(Date(it))}", 12f, kit.muted)) }
             listBox.addView(kit.text(MasterRules.statusText(rec, master, now, sendingNow), 14f, kit.ink))
             val retry = if (MasterRules.canRetry(rec) && rec?.signature == master?.signature) {
-                kit.button("Tentar de novo") { updateRecord(MasterRules.retry(rec!!)) }
+                kit.button("Tentar de novo") { updateRecord(moduleId) { cur -> cur?.let(MasterRules::retry) ?: MasterBoxRecord(farmId, moduleId) } }
             } else null
             val exc = rec?.exception == true
             val exception = kit.button(if (exc) "Tirar exceção" else "Exceção") {
-                updateRecord((rec ?: MasterBoxRecord(farmId, moduleId)).copy(exception = !exc))
+                updateRecord(moduleId) { cur -> (cur ?: MasterBoxRecord(farmId, moduleId)).copy(exception = !exc) }
             }
             listBox.addView(if (retry != null) kit.row(retry to 1f, exception to 1f) else exception)
         }
     }
 
-    private fun updateRecord(rec: MasterBoxRecord) {
+    /** Muda só os campos desta ação, sobre o registro ATUAL do banco (a coleta pode ter gravado depois da tela ler). */
+    private fun updateRecord(moduleId: String, transform: (MasterBoxRecord?) -> MasterBoxRecord) {
+        val farm = farmId
         lifecycleScope.launch {
-            write { it.putBox(rec) }
+            write { it.updateBox(farm, moduleId, transform) }
             reload()
             renderList()
         }

@@ -280,12 +280,13 @@ class SmartboxConfigureActivity : AppCompatActivity() {
     /** Muda só o registro no celular. Não envia nada para a smartbox. */
     private fun setMasterException(on: Boolean) {
         val farm = masterFarm()
-        val rec = (currentMasterRecord() ?: MasterBoxRecord(farm, target.moduleId)).copy(exception = on)
+        val moduleId = target.moduleId
         lifecycleScope.launch {
             masterSnap = withContext(Dispatchers.IO) {
                 try {
                     val store = RoomMasterStore.get(applicationContext)
-                    store.putBox(rec)
+                    // Só a exceção, sobre o registro atual (a coleta pode ter gravado no meio).
+                    store.updateBox(farm, moduleId) { cur -> (cur ?: MasterBoxRecord(farm, moduleId)).copy(exception = on) }
                     store.snapshot()
                 } catch (e: Exception) {
                     notice = "Não gravou a exceção: ${e.message ?: e.javaClass.simpleName}" to true
@@ -311,9 +312,10 @@ class SmartboxConfigureActivity : AppCompatActivity() {
                 val store = RoomMasterStore.get(applicationContext)
                 store.snapshot().boxes.values
                     .filter { it.moduleId == target.moduleId }
-                    .forEach { store.putBox(MasterRules.clearCheck(it)) }
+                    .forEach { r -> store.updateBox(r.farmId, r.moduleId) { cur -> cur?.let(MasterRules::clearCheck) ?: r } }
                 store.snapshot()
             } catch (e: Exception) {
+                notice = "Não limpou a conferência da master: ${e.message ?: e.javaClass.simpleName}" to true
                 masterSnap
             }
         }

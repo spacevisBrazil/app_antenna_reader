@@ -15,6 +15,7 @@ object MasterTelemetry {
         "outcome" to r.outcome.wire,
         "changed_count" to r.fields.size,
         "changed_fields" to r.fields.joinToString(",").takeIf { it.isNotEmpty() },
+        "store_error" to (r.storeError != null),
     )
 
     fun saved(farmId: Long, fields: List<String>, first: Boolean): Map<String, Any?> = mapOf(

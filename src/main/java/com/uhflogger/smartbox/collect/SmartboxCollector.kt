@@ -257,6 +257,8 @@ object SmartboxCollector {
         // Descarga concluída nesta sessão: um corte ou queda DEPOIS dela (na master) não desfaz o que baixou.
         var downloadDone: DownloadResult? = null
         var masterDropped = false
+        // Em que pergunta da master a sessão está (para saber o que um corte forçado interrompeu).
+        var masterStep: MasterSync.Step? = null
         val pass = PassRecorder.Session(
             moduleId = moduleId,
             farmId = PassRules.passFarmFor(box.adv.farmId, farms, selected) ?: box.adv.farmId,
@@ -306,7 +308,7 @@ object SmartboxCollector {
                                 downloadDone = result
                                 // 2–7. Configuração master, na mesma sessão, só com a descarga em n = 0.
                                 if (!result.stoppedEarly && result.remaining == 0L) {
-                                    masterResult = runMaster(open, moduleId, box.adv.configCounter, master, masterStore, control)
+                                    masterResult = runMaster(open, moduleId, box.adv.configCounter, master, masterStore, control) { masterStep = it }
                                 }
                                 Attempt.Done(result, masterResult)
                             }
@@ -315,6 +317,19 @@ object SmartboxCollector {
                 } catch (e: CancellationException) {
                     // Cortado pelo yield: não é erro. Cancelamento do laço inteiro segue adiante.
                     if (!control.stopRequested) throw e
+                    if (masterResult == null) {
+                        when (masterStep) {
+                            // SET já pode ter saído: fica `aplicando`, pausa de falha e evento de queda.
+                            MasterSync.Step.SENDING -> {
+                                masterResult = MasterSync.Result(MasterSync.Outcome.SEND_CUT, text = "cortado pela leitura de brincos")
+                                masterDropped = true
+                            }
+                            // Nada foi escrito na smartbox: só o evento de erro.
+                            MasterSync.Step.CHECKING ->
+                                masterResult = MasterSync.Result(MasterSync.Outcome.CHECK_CUT, text = "cortado pela leitura de brincos")
+                            null -> Unit
+                        }
+                    }
                     downloadDone?.let { attempt = Attempt.Done(it, masterResult) }
                 } catch (e: MasterSync.SessionDropped) {
                     // Descarga feita; caiu no GET/SET da master: falha de conexão (regra atual).
@@ -393,6 +408,7 @@ object SmartboxCollector {
         snapshot: MasterSnapshot,
         store: MasterStore,
         control: DownloadControl,
+        onStepSeen: (MasterSync.Step) -> Unit,
     ): MasterSync.Result = MasterSync.run(
         session = open.session,
         moduleId = moduleId,
@@ -402,17 +418,20 @@ object SmartboxCollector {
         now = { System.currentTimeMillis() },
         shouldStop = { control.stopRequested || holds.get() > 0 || ReaderRadio.decision() == RadioDecision.BLOCK },
         onStep = { step ->
+            onStepSeen(step)
             _state.update {
                 it.copy(phase = if (step == MasterSync.Step.CHECKING) Phase.CHECKING_CONFIG else Phase.SENDING_MASTER)
             }
         },
-        save = { rec -> withContext(Dispatchers.IO) { store.putBox(rec) } },
+        // Sempre sobre o registro atual do banco: nunca apaga exceção nem envios de D5 gravados por uma tela.
+        update = { transform -> withContext(Dispatchers.IO) { store.updateBox(open.challenge.farmId, moduleId, transform) } },
     )
 
     /** Um evento por desfecho: moduleId, desfecho e só os nomes dos campos. */
     private fun reportMaster(moduleId: String, r: MasterSync.Result) {
         if (r.outcome == MasterSync.Outcome.NOT_NEEDED) return
         MasterSync.eventText(displayName(moduleId), r)?.let { Log.i(TAG, it) }
+        r.storeError?.let { Log.w(TAG, "$moduleId: master não gravada: $it") }
         Analytics.track(MasterTelemetry.EVENT, MasterTelemetry.props(moduleId, r))
     }
 
