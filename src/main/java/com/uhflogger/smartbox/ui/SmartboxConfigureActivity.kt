@@ -3,14 +3,9 @@ package com.uhflogger.smartbox.ui
 import androidx.appcompat.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.wifi.WifiManager
 import android.os.Bundle
-import android.text.Editable
-import android.text.InputFilter
 import android.text.InputType
-import android.text.TextWatcher
 import android.view.MenuItem
 import android.view.View
 import android.widget.Button
@@ -20,7 +15,6 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.uhflogger.R
@@ -42,6 +36,11 @@ import com.uhflogger.smartbox.domain.FarmLabel
 import com.uhflogger.smartbox.domain.LoadedConfig
 import com.uhflogger.smartbox.domain.TemplateParseException
 import com.uhflogger.smartbox.domain.WifiOptions
+import com.uhflogger.smartbox.master.MasterConfig
+import com.uhflogger.smartbox.master.MasterBoxRecord
+import com.uhflogger.smartbox.master.MasterRules
+import com.uhflogger.smartbox.master.MasterSnapshot
+import com.uhflogger.smartbox.master.RoomMasterStore
 import com.uhflogger.smartbox.radio.RadioDecision
 import com.uhflogger.smartbox.radio.ReaderRadio
 import com.uhflogger.smartbox.sync.SmartboxApi
@@ -61,11 +60,16 @@ import kotlinx.coroutines.withContext
  */
 class SmartboxConfigureActivity : AppCompatActivity() {
 
-    // Tokens SpaceVis (res/values/colors.xml); lazy porque o Context só
-    // existe depois do attach.
-    private val ink by lazy { Brand.color(this, R.color.sv_foreground) }
-    private val muted by lazy { Brand.color(this, R.color.sv_muted_foreground) }
-    private val red by lazy { Brand.color(this, R.color.sv_error) }
+    // Peças de layout e tokens SpaceVis; lazy porque o Context só existe depois do attach.
+    private val kit by lazy { FormKit(this) }
+    private val ink get() = kit.ink
+    private val muted get() = kit.muted
+    private val red get() = kit.red
+    /** Leitor RFID + Modo Window: o mesmo componente do editor da master. */
+    private val readerWindow by lazy { ReaderWindowFields(kit, { form }, { form = it }, { refresh() }) }
+
+    /** Configuração master (só no aparelho). Lida depois de ler a smartbox. */
+    private var masterSnap: MasterSnapshot = MasterSnapshot.EMPTY
 
     private lateinit var target: SmartboxTarget
     private lateinit var top: LinearLayout       // cabeçalho + avisos (redesenhado à vontade)
@@ -89,14 +93,14 @@ class SmartboxConfigureActivity : AppCompatActivity() {
     private var busy: String? = null
 
     // Partes dinâmicas do formulário.
-    private var suppress = false
+    private var suppress: Boolean
+        get() = kit.suppress
+        set(v) { kit.suppress = v }
     private lateinit var wifiBox: LinearLayout
-    private lateinit var windowFields: LinearLayout
     private lateinit var networkList: LinearLayout
     private lateinit var passwordField: EditText
     private lateinit var ssidField: EditText
     private lateinit var openCheck: CheckBox
-    private lateinit var windowHint: TextView
     private lateinit var saveButton: Button
     private lateinit var scanBoxButton: Button
 
@@ -165,6 +169,7 @@ class SmartboxConfigureActivity : AppCompatActivity() {
                 session = s
                 val l = s.readConfig()
                 loaded = l
+                masterSnap = loadMaster()
                 if (!keepTyped) form = l.form
                 maybeSaved = false
                 savedOk = false
@@ -223,6 +228,7 @@ class SmartboxConfigureActivity : AppCompatActivity() {
             top.addView(text("$mode · envio por ${if (flags.wifi) "Wi-Fi" else "Bluetooth"} · $farm", 13f, muted))
             if (!flags.wifi) top.addView(text("Nome da smartbox no aparelho: ${displayName(c.moduleId)}", 13f, muted))
         }
+        renderMasterHeader()
         when (phase) {
             Phase.CONNECTING -> top.addView(text(phaseText, 15f, ink))
             Phase.ERROR -> {
@@ -244,6 +250,75 @@ class SmartboxConfigureActivity : AppCompatActivity() {
         notice?.let { (m, err) -> top.addView(card(m, err)) }
     }
 
+    // ── Configuração master (§3.2 do pedido) ───────────────────────────────
+
+    /** Vale a master da fazenda DA SMARTBOX (D7); sem fazenda ainda, a selecionada (ela vai ser cadastrada nela). */
+    private fun masterFarm(): Long =
+        session?.challenge?.farmId?.takeIf { it > 0 } ?: BackendSettings.getFarmId(this).toLong()
+
+    private fun currentMaster(): MasterConfig? = masterSnap.master(masterFarm())
+
+    private fun currentMasterRecord(): MasterBoxRecord? = masterSnap.box(masterFarm(), target.moduleId)
+
+    private suspend fun loadMaster(): MasterSnapshot = withContext(Dispatchers.IO) {
+        try {
+            RoomMasterStore.get(applicationContext).snapshot()
+        } catch (e: Exception) {
+            MasterSnapshot.EMPTY
+        }
+    }
+
+    /** "Master: igual / diferente (N campos) / exceção" e o interruptor da exceção (D6). */
+    private fun renderMasterHeader() {
+        val master = currentMaster() ?: return
+        val l = loaded ?: return
+        val rec = currentMasterRecord()
+        MasterRules.headerLine(master, rec, l)?.let { top.addView(text(it, 13f, muted, bold = true)) }
+        top.addView(check("Não aplicar a master nesta smartbox", rec?.exception == true) { on -> setMasterException(on) })
+    }
+
+    /** Muda só o registro no celular. Não envia nada para a smartbox. */
+    private fun setMasterException(on: Boolean) {
+        val farm = masterFarm()
+        val rec = (currentMasterRecord() ?: MasterBoxRecord(farm, target.moduleId)).copy(exception = on)
+        lifecycleScope.launch {
+            masterSnap = withContext(Dispatchers.IO) {
+                try {
+                    val store = RoomMasterStore.get(applicationContext)
+                    store.putBox(rec)
+                    store.snapshot()
+                } catch (e: Exception) {
+                    notice = "Não gravou a exceção: ${e.message ?: e.javaClass.simpleName}" to true
+                    masterSnap
+                }
+            }
+            renderTop()
+        }
+    }
+
+    /** "Master" nos modelos: preenche leitor e Window com a master e envio Bluetooth. Não envia nada. */
+    private fun applyMaster(master: MasterConfig) {
+        form = MasterRules.normalize(master.form)
+        networks = emptyList()
+        notice = "Modelo Master aplicado. Confira os campos e toque em Salvar." to false
+        renderTop(); buildForm()
+    }
+
+    /** Depois de salvar aqui: limpa a conferência (mantém exceção e aplicações, D5 continua valendo). */
+    private suspend fun clearMasterCheck() {
+        masterSnap = withContext(Dispatchers.IO) {
+            try {
+                val store = RoomMasterStore.get(applicationContext)
+                store.snapshot().boxes.values
+                    .filter { it.moduleId == target.moduleId }
+                    .forEach { store.putBox(MasterRules.clearCheck(it)) }
+                store.snapshot()
+            } catch (e: Exception) {
+                masterSnap
+            }
+        }
+    }
+
     private fun renderSaveTemplate() {
         top.addView(section("GUARDAR COMO MODELO"))
         val name = edit(ConfigForms.suggestedTemplateName(form), InputType.TYPE_CLASS_TEXT)
@@ -259,6 +334,8 @@ class SmartboxConfigureActivity : AppCompatActivity() {
 
         // Modelos (12.4): fábrica + salvos. Botões lado a lado sempre com peso.
         formBox.addView(section("COMEÇAR DE UM MODELO"))
+        // A master da fazenda vem sempre primeiro.
+        currentMaster()?.let { m -> formBox.addView(button("Aplicar Master") { applyMaster(m) }) }
         formBox.addView(button("Padrão de fábrica") {
             form = ConfigForms.applyFactoryDefaults(form)
             notice = "Padrão de fábrica aplicado. Confira os campos e toque em Salvar." to false
@@ -321,31 +398,8 @@ class SmartboxConfigureActivity : AppCompatActivity() {
         wifiBox.addView(act)
         formBox.addView(wifiBox)
 
-        // Leitor RFID.
-        formBox.addView(section("LEITOR RFID"))
-        for (i in 1..4) formBox.addView(check("Antena $i", form.check("ant$i")) { form = form.withCheck("ant$i", it); refresh() })
-        formBox.addView(numField("Potência (5 a 33 dBm)", "power"))
-        formBox.addView(numField("Intervalo entre varreduras (10 a 3600 s)", "sweep_sec"))
-        formBox.addView(numField("Bloqueio da tag após envio (60 a 86400 s)", "valid_sec"))
-        formBox.addView(check("Modo adaptativo com proteção térmica", form.check("adaptive")) { form = form.withCheck("adaptive", it); refresh() })
-
-        // Modo Window: some quando desligado, mas é validado e enviado (o firmware valida sempre).
-        formBox.addView(section("MODO WINDOW"))
-        formBox.addView(check("Ligado (horários em UTC = Brasília + 3 h)", form.check("w_enabled")) { form = form.withCheck("w_enabled", it); refresh() })
-        windowFields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        windowFields.addView(label("Window 1 · Início (UTC): hora, min, s"))
-        windowFields.addView(row(numInput("w1_sh", 2) to 1f, numInput("w1_sm", 2) to 1f, numInput("w1_ss", 2) to 1f))
-        windowFields.addView(label("Window 1 · Fim (UTC): hora, min, s"))
-        windowFields.addView(row(numInput("w1_eh", 2) to 1f, numInput("w1_em", 2) to 1f, numInput("w1_es", 2) to 1f))
-        windowHint = text("", 13f, muted)
-        windowFields.addView(windowHint)
-        windowFields.addView(numField("Window 1 · Tempo lendo (s)", "w1_on"))
-        windowFields.addView(numField("Window 1 · Tempo parado (s)", "w1_off"))
-        windowFields.addView(check("Window 1 · Aplicar ciclos ao ESP32 também", form.check("w1_esp32")) { form = form.withCheck("w1_esp32", it); refresh() })
-        windowFields.addView(numField("Window 2 · Tempo lendo (s)", "w2_on"))
-        windowFields.addView(numField("Window 2 · Tempo parado (s)", "w2_off"))
-        windowFields.addView(check("Window 2 · Aplicar ciclos ao ESP32 também", form.check("w2_esp32")) { form = form.withCheck("w2_esp32", it); refresh() })
-        formBox.addView(windowFields)
+        // Leitor RFID e Modo Window (§12.2).
+        readerWindow.addTo(formBox)
 
         saveButton = button("Salvar", kind = Brand.ButtonKind.PRIMARY) { onSaveClicked() }
         formBox.addView(saveButton)
@@ -359,21 +413,11 @@ class SmartboxConfigureActivity : AppCompatActivity() {
         if (!::saveButton.isInitialized) return
         val l = loaded ?: return
         wifiBox.visibility = if (form.envio == Envio.WIFI) View.VISIBLE else View.GONE
-        windowFields.visibility = if (form.check("w_enabled")) View.VISIBLE else View.GONE
         scanBoxButton.visibility = if (session?.challenge?.mode == SmartboxMode.CONFIG) View.VISIBLE else View.GONE
         passwordField.isEnabled = !form.check("open_network")
         passwordField.hint = if (ConfigForms.canKeepPassword(l.form, form)) "em branco = mantém a salva" else "senha da rede (mín. 8)"
 
-        val w = ConfigForms.windowTimes(form)
-        val start = ConfigForms.brasiliaHint(form.num("w1_sh"), form.num("w1_sm"))
-        val end = ConfigForms.brasiliaHint(form.num("w1_eh"), form.num("w1_em"))
-        windowHint.text = buildString {
-            if (start != null && end != null) append("Brasília: $start às $end")
-            if (w.d1 != null && w.d2 != null) {
-                if (isNotEmpty()) append(" · ")
-                append("Window 1 dura ${ConfigForms.durationHint(w.d1)}, Window 2 ${ConfigForms.durationHint(w.d2)}")
-            }
-        }
+        readerWindow.refresh()
 
         val changes = ConfigForms.summarizeChanges(l.form, form).lines.size
         saveButton.text = if (changes == 0) "Salvar" else "Salvar ($changes ${if (changes == 1) "alteração" else "alterações"})"
@@ -509,7 +553,14 @@ class SmartboxConfigureActivity : AppCompatActivity() {
             alert("Corrija antes de salvar", e.message ?: "Configuração inválida.")
             return
         }
-        val body = (if (changes.toWifi) listOf("ATENÇÃO: no modo Wi-Fi a smartbox para de falar com o aparelho depois de reiniciar.", "") else emptyList()) + changes.lines
+        // Conflito com a master: o envio automático vai desfazer esta configuração.
+        val master = currentMaster()
+        val conflict = master != null && master.auto && currentMasterRecord()?.exception != true &&
+            MasterRules.compare(master.form, LoadedConfig(form, emptyList(), null, null)).lines.isNotEmpty()
+        val conflictLines = if (conflict) listOf(MASTER_CONFLICT, "") else emptyList()
+        val body = conflictLines +
+            (if (changes.toWifi) listOf("ATENÇÃO: no modo Wi-Fi a smartbox para de falar com o aparelho depois de reiniciar.", "") else emptyList()) +
+            changes.lines
         val dialog = AlertDialog.Builder(this, Brand.DIALOG_THEME)
             .setTitle(if (changes.toWifi) "Passar para Wi-Fi?" else "Salvar na smartbox?")
             .setMessage(body.joinToString("\n"))
@@ -558,6 +609,7 @@ class SmartboxConfigureActivity : AppCompatActivity() {
                         }
                     }
                 }
+                clearMasterCheck()
                 if (form.envio == Envio.WIFI) {
                     notes += "Ela vai tentar conectar na rede ${form.ssid}; se não conectar em 30 s, volta ao modo configuração (motivo 3)."
                 }
@@ -578,99 +630,35 @@ class SmartboxConfigureActivity : AppCompatActivity() {
 
     // ── Peças de layout ─────────────────────────────────────────────────────
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dp(v: Int) = kit.dp(v)
 
     private fun alert(title: String, msg: String) {
         AlertDialog.Builder(this, Brand.DIALOG_THEME)
             .setTitle(title).setMessage(msg).setPositiveButton("OK", null).show()
     }
 
-    private fun text(t: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
-        text = t
-        textSize = size
-        setTextColor(color)
-        if (bold) setTypeface(typeface, Typeface.BOLD)
-        setPadding(0, dp(2), 0, dp(2))
-    }
-
-    private fun label(t: String) = text(t, 12f, muted).apply { setPadding(0, dp(8), 0, 0) }
-
-    private fun section(t: String) = text(t, 11f, muted, bold = true).apply {
-        letterSpacing = 0.08f
-        setPadding(0, dp(20), 0, dp(4))
-    }
-
-    private fun card(t: String, error: Boolean) = TextView(this).apply {
-        text = t
-        textSize = 14f
-        setTextColor(ink)
-        val pad = dp(12)
-        setPadding(pad, pad, pad, pad)
-        background = GradientDrawable().apply {
-            setColor(Brand.color(this@SmartboxConfigureActivity, if (error) R.color.sv_error_soft else R.color.sv_warning_soft))
-            setStroke(dp(1), Brand.color(this@SmartboxConfigureActivity, if (error) R.color.sv_error else R.color.sv_warning))
-            cornerRadius = dp(10).toFloat()
-        }
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = dp(4); bottomMargin = dp(8) }
-    }
-
+    private fun text(t: String, size: Float, color: Int, bold: Boolean = false) = kit.text(t, size, color, bold)
+    private fun label(t: String) = kit.label(t)
+    private fun section(t: String) = kit.section(t)
+    private fun card(t: String, error: Boolean) = kit.card(t, error)
     private fun button(
         label: String,
         enabled: Boolean = true,
         kind: Brand.ButtonKind = Brand.ButtonKind.SECONDARY,
         onClick: () -> Unit,
-    ) = Button(this).apply {
-        text = label
-        isEnabled = enabled
-        Brand.styleButton(this, kind)
-        setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(6) }
-    }
-
-    /** Lado a lado DENTRO da largura: peso > 0 divide; peso 0 = largura fixa de 56 dp. */
-    private fun row(vararg items: Pair<View, Float>) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        items.forEach { (v, weight) ->
-            v.layoutParams = if (weight > 0f) LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight)
-            else LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT)
-            addView(v)
-        }
-    }
-
-    private fun edit(value: String, type: Int) = EditText(this).apply {
-        setText(value)
-        inputType = type
-        setSingleLine()
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-    }
-
-    private fun EditText.onChange(cb: (String) -> Unit) = addTextChangedListener(object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-        override fun afterTextChanged(s: Editable?) { if (!suppress) cb(s?.toString().orEmpty()) }
-    })
-
-    private fun numInput(key: String, maxLen: Int = 6) = edit(form.num(key), InputType.TYPE_CLASS_NUMBER).apply {
-        filters = arrayOf(InputFilter.LengthFilter(maxLen))
-        onChange { v -> form = form.withNum(key, v); refresh() }
-    }
-
-    private fun numField(title: String, key: String) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(label(title))
-        addView(numInput(key))
-    }
-
-    private fun check(label: String, value: Boolean, cb: (Boolean) -> Unit) = CheckBox(this).apply {
-        text = label
-        isChecked = value
-        setOnCheckedChangeListener { _, v -> if (!suppress) cb(v) }
-    }
+    ) = kit.button(label, enabled, kind, onClick)
+    private fun row(vararg items: Pair<View, Float>) = kit.row(*items)
+    private fun edit(value: String, type: Int) = kit.edit(value, type)
+    private fun EditText.onChange(cb: (String) -> Unit) = kit.onChange(this, cb)
+    private fun check(label: String, value: Boolean, cb: (Boolean) -> Unit) = kit.check(label, value, cb)
 
     companion object {
         private const val EXTRA_ADDRESS = "address"
         private const val EXTRA_MODULE_ID = "module_id"
+        private const val MASTER_CONFLICT =
+            "ATENÇÃO: o envio automático da master está ligado. Esta smartbox vai voltar para a configuração master " +
+                "na próxima vez que a coleta automática passar por ela. Para manter esta configuração, marque " +
+                "'Não aplicar a master nesta smartbox'."
 
         fun intent(context: Context, address: String, moduleId: String): Intent =
             Intent(context, SmartboxConfigureActivity::class.java)

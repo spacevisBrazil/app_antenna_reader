@@ -55,8 +55,11 @@ object AutoCollectRules {
      * Primeiro bloqueio da caixa, na ordem da seção 7.2 (ou null = candidata).
      * Sinal não bloqueia: a coleta tenta qualquer caixa que esteja anunciando. A
      * longe demais falha ao conectar e cai nas pausas de falha ([nextPause]).
+     *
+     * [needsCheck] = a caixa precisa ser conferida contra a configuração master
+     * (MasterRules.needsCheck): aí "sem leituras" não bloqueia (pedido §5.2).
      */
-    fun blockReason(box: NearbySmartbox, myFarms: Set<Long>, pause: Pause?, now: Long): Block? {
+    fun blockReason(box: NearbySmartbox, myFarms: Set<Long>, pause: Pause?, now: Long, needsCheck: Boolean = false): Block? {
         if (now - box.seenAt > SmartboxProtocol.NEARBY_WINDOW_MS) return Block.GONE
         // Anúncio de antes da última conexão é velho (a caixa ainda não anunciou o estado novo).
         if (pause != null && box.seenAt <= pause.lastConnectedAt) return Block.GONE
@@ -65,13 +68,23 @@ object AutoCollectRules {
         if (box.adv.farmId !in myFarms) return Block.OTHER_FARM
         if (decodeStateFlags(box.adv.state).configMode) return Block.CONFIG_MODE
         if (pause != null && now < pause.until) return Block.PAUSED
-        if (box.adv.pending == 0) return Block.NO_READINGS
+        if (box.adv.pending == 0 && !needsCheck) return Block.NO_READINGS
         return null
     }
 
-    /** Melhor candidata: memória cheia na frente; depois mais pendentes; empate → sinal mais forte. */
-    fun pickCandidate(boxes: Collection<NearbySmartbox>, myFarms: Set<Long>, pauses: Map<String, Pause>, now: Long): NearbySmartbox? =
-        boxes.filter { blockReason(it, myFarms, pauses[it.adv.moduleId], now) == null }
+    /**
+     * Melhor candidata: memória cheia na frente; depois mais pendentes; empate →
+     * sinal mais forte. Quem só precisa da conferência da master tem pend = 0 e
+     * fica naturalmente por último.
+     */
+    fun pickCandidate(
+        boxes: Collection<NearbySmartbox>,
+        myFarms: Set<Long>,
+        pauses: Map<String, Pause>,
+        now: Long,
+        needsCheck: (NearbySmartbox) -> Boolean = { false },
+    ): NearbySmartbox? =
+        boxes.filter { blockReason(it, myFarms, pauses[it.adv.moduleId], now, needsCheck(it)) == null }
             .sortedWith(
                 compareByDescending<NearbySmartbox> { decodeStateFlags(it.adv.state).memoryFull }
                     .thenByDescending { it.adv.pending }
