@@ -32,6 +32,7 @@ object PassRules {
         FAILED("failed", 3),
         BLOCKED_OTHER_FARM("blocked_other_farm", 2),
         BLOCKED_CONFIG_MODE("blocked_config_mode", 2),
+        /** Não é mais gerado (a coleta tenta qualquer sinal); fica por linhas antigas na fila. */
         BLOCKED_WEAK_SIGNAL("blocked_weak_signal", 0),
         BLOCKED_PROTOCOL("blocked_protocol", 2),
     }
@@ -60,11 +61,10 @@ object PassRules {
      * ordem de bloqueio da coleta ([AutoCollectRules.blockReason]), sem os
      * estados que são do aparelho e não da caixa (pausa, sumiu da janela).
      */
-    fun observationOutcome(adv: Advertisement, rssi: Int, myFarms: Set<Long>): Outcome = when {
+    fun observationOutcome(adv: Advertisement, myFarms: Set<Long>): Outcome = when {
         adv.proto != SmartboxProtocol.VERSION -> Outcome.BLOCKED_PROTOCOL
         adv.farmId !in myFarms -> Outcome.BLOCKED_OTHER_FARM
         decodeStateFlags(adv.state).configMode -> Outcome.BLOCKED_CONFIG_MODE
-        rssi < AutoCollectRules.MIN_RSSI -> Outcome.BLOCKED_WEAK_SIGNAL
         else -> Outcome.SEEN
     }
 
@@ -72,8 +72,7 @@ object PassRules {
 
     /**
      * Vale gravar esta observação? Uma por caixa a cada [OBSERVATION_WINDOW_MS],
-     * salvo quando ela diz mais que a última da janela (sinal fraco → visto →
-     * bloqueado). Pendentes mudando não contam: num bebedouro movimentado elas
+     * salvo quando ela diz mais que a última da janela (visto → bloqueado). Pendentes mudando não contam: num bebedouro movimentado elas
      * sobem a cada poucos segundos.
      */
     fun shouldRecordObservation(last: LastObservation?, outcome: Outcome, now: Long): Boolean {

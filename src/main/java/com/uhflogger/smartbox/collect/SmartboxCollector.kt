@@ -201,7 +201,7 @@ object SmartboxCollector {
             refreshStale(repo, now)
             val mode = if (decision == RadioDecision.FOREGROUND) CollectMode.BLOCKING else CollectMode.BACKGROUND
             reportSeen(nearby, farms, mode, now)
-            // Passagem pelo bebedouro mesmo sem baixar (visto, fazenda de fora, sinal fraco…).
+            // Passagem pelo bebedouro mesmo sem baixar (visto, fazenda de fora, modo configuração…).
             PassRecorder.observe(context, nearby, farms, selectedFarm(context), now)
 
             val box = AutoCollectRules.pickCandidate(nearby, farms, pauses, now)

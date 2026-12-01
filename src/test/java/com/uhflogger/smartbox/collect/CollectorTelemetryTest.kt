@@ -19,7 +19,6 @@ class CollectorTelemetryTest {
         assertEquals("candidate", CollectorTelemetry.verdict(null))
         assertEquals("other_farm", CollectorTelemetry.verdict(AutoCollectRules.Block.OTHER_FARM))
         assertEquals("no_readings", CollectorTelemetry.verdict(AutoCollectRules.Block.NO_READINGS))
-        assertEquals("weak_signal", CollectorTelemetry.verdict(AutoCollectRules.Block.WEAK_SIGNAL))
     }
 
     @Test

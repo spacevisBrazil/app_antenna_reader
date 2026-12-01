@@ -10,9 +10,6 @@ import com.uhflogger.smartbox.ble.decodeStateFlags
  * Igor definiu para o UHF Logger (ligada por padrão, cede à captura, aviso de 24 h).
  */
 object AutoCollectRules {
-    /** Abaixo disso a conexão cai no meio. */
-    const val MIN_RSSI = -90
-
     const val PAUSE_SUCCESS_MS = 5 * 60_000L
     const val PAUSE_CONFIG_MODE_MS = 10 * 60_000L
     const val PAUSE_MAX_FAILURE_MS = 10 * 60_000L
@@ -43,7 +40,7 @@ object AutoCollectRules {
         }
     }
 
-    enum class Block { GONE, PROTOCOL, OTHER_FARM, CONFIG_MODE, PAUSED, NO_READINGS, WEAK_SIGNAL }
+    enum class Block { GONE, PROTOCOL, OTHER_FARM, CONFIG_MODE, PAUSED, NO_READINGS }
 
     /**
      * Fazendas cujas smartboxes este aparelho coleta: todas as que a conta do
@@ -54,7 +51,11 @@ object AutoCollectRules {
     fun allowedFarms(selectedFarmId: Int, accountFarmIds: Collection<Int>): Set<Long> =
         (accountFarmIds + selectedFarmId).filter { it > 0 }.map { it.toLong() }.toSet()
 
-    /** Primeiro bloqueio da caixa, na ordem da seção 7.2 (ou null = candidata). */
+    /**
+     * Primeiro bloqueio da caixa, na ordem da seção 7.2 (ou null = candidata).
+     * Sinal não bloqueia: a coleta tenta qualquer caixa que esteja anunciando. A
+     * longe demais falha ao conectar e cai nas pausas de falha ([nextPause]).
+     */
     fun blockReason(box: NearbySmartbox, myFarms: Set<Long>, pause: Pause?, now: Long): Block? {
         if (now - box.seenAt > SmartboxProtocol.NEARBY_WINDOW_MS) return Block.GONE
         // Anúncio de antes da última conexão é velho (a caixa ainda não anunciou o estado novo).
@@ -65,7 +66,6 @@ object AutoCollectRules {
         if (decodeStateFlags(box.adv.state).configMode) return Block.CONFIG_MODE
         if (pause != null && now < pause.until) return Block.PAUSED
         if (box.adv.pending == 0) return Block.NO_READINGS
-        if (box.rssi < MIN_RSSI) return Block.WEAK_SIGNAL
         return null
     }
 

@@ -46,7 +46,7 @@ object PassRecorder {
         for (box in nearby) {
             val boxFarmId = box.adv.farmId.takeIf { it > 0 }
             val farmId = PassRules.passFarmFor(boxFarmId, myFarms, selected) ?: continue
-            val outcome = PassRules.observationOutcome(box.adv, box.rssi, myFarms)
+            val outcome = PassRules.observationOutcome(box.adv, myFarms)
             // Por fazenda também: a passagem de caixa alheia sobe pela selecionada.
             val key = "$farmId|${box.adv.moduleId}"
             if (!PassRules.shouldRecordObservation(lastObservation[key], outcome, now)) continue

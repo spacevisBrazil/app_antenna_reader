@@ -137,7 +137,7 @@ Código: `smartbox/collect/CollectorTelemetry.kt`.
 | `Smartbox Collector Started` | o laço da coleta automática começou | `reader_state` |
 | `Smartbox Collector Stopped` | o laço parou | `reason` (`disabled` = chave/fazenda/preferência/permissão; `stopped` = serviço parado), `running_ms`, `reader_state` |
 | `Smartbox Collector Heartbeat` | a cada 15 min com o laço vivo | `phase`, `scanner_status`, `reader_state`, `nearby_count`, `own_farm_nearby`, `adv_received` e `scan_starts` (desde o heartbeat anterior), `running_ms` |
-| `Smartbox Seen` | caixa vista na busca; de novo só se o veredito mudar ou após 30 min | `module_id`, `verdict` (`candidate` ou o bloqueio: `gone`, `protocol`, `other_farm`, `config_mode`, `paused`, `no_readings`, `weak_signal`), `box_farm_id`, `my_farm_ids` (fazendas que o aparelho coleta, separadas por vírgula), `pending`, `rssi_dbm`, `adv_age_ms`, `proto`, `config_mode`, `memory_full`, `wifi`, `reader_state`, `collect_mode` |
+| `Smartbox Seen` | caixa vista na busca; de novo só se o veredito mudar ou após 30 min | `module_id`, `verdict` (`candidate` ou o bloqueio: `gone`, `protocol`, `other_farm`, `config_mode`, `paused`, `no_readings`; `weak_signal` não é mais enviado: sinal não bloqueia a coleta), `box_farm_id`, `my_farm_ids` (fazendas que o aparelho coleta, separadas por vírgula), `pending`, `rssi_dbm`, `adv_age_ms`, `proto`, `config_mode`, `memory_full`, `wifi`, `reader_state`, `collect_mode` |
 | `Smartbox Service Refused` | o Android recusou subir o serviço da coleta | `step` (`start_service` \| `start_foreground`), `error_name`, `error_message` |
 
 Como ler "o caminhão não coletou":

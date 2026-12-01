@@ -23,20 +23,20 @@ class PassRulesTest {
 
     @Test
     fun `bebedouro de fazenda do aparelho e seen mesmo com outra selecionada`() {
-        assertEquals(PassRules.Outcome.SEEN, PassRules.observationOutcome(adv(), -70, locks))
+        assertEquals(PassRules.Outcome.SEEN, PassRules.observationOutcome(adv(), locks))
     }
 
     @Test
     fun `bebedouro de fazenda fora do aparelho e blocked_other_farm`() {
-        assertEquals(PassRules.Outcome.BLOCKED_OTHER_FARM, PassRules.observationOutcome(adv(), -70, setOf(galleto)))
-        assertEquals(PassRules.Outcome.BLOCKED_OTHER_FARM, PassRules.observationOutcome(adv(farmId = 0), -70, locks))
+        assertEquals(PassRules.Outcome.BLOCKED_OTHER_FARM, PassRules.observationOutcome(adv(), setOf(galleto)))
+        assertEquals(PassRules.Outcome.BLOCKED_OTHER_FARM, PassRules.observationOutcome(adv(farmId = 0), locks))
     }
 
     @Test
-    fun `protocolo vem antes de tudo, depois modo configuracao, depois sinal fraco`() {
-        assertEquals(PassRules.Outcome.BLOCKED_PROTOCOL, PassRules.observationOutcome(adv(proto = 1), -70, setOf(galleto)))
-        assertEquals(PassRules.Outcome.BLOCKED_CONFIG_MODE, PassRules.observationOutcome(adv(state = 0x01), -95, locks))
-        assertEquals(PassRules.Outcome.BLOCKED_WEAK_SIGNAL, PassRules.observationOutcome(adv(), -95, locks))
+    fun `protocolo vem antes de tudo, depois modo configuracao e sinal nao bloqueia`() {
+        assertEquals(PassRules.Outcome.BLOCKED_PROTOCOL, PassRules.observationOutcome(adv(proto = 1), setOf(galleto)))
+        assertEquals(PassRules.Outcome.BLOCKED_CONFIG_MODE, PassRules.observationOutcome(adv(state = 0x01), locks))
+        assertEquals(PassRules.Outcome.SEEN, PassRules.observationOutcome(adv(), locks))
     }
 
     @Test
