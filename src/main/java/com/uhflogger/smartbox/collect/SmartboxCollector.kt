@@ -18,6 +18,8 @@ import com.uhflogger.smartbox.ble.SmartboxTarget
 import com.uhflogger.smartbox.ble.SmartboxTelemetry
 import com.uhflogger.smartbox.data.RoomSmartboxRepository
 import com.uhflogger.smartbox.data.SmartboxRepository
+import com.uhflogger.smartbox.passes.PassRecorder
+import com.uhflogger.smartbox.passes.PassRules
 import com.uhflogger.smartbox.radio.CollectMode
 import com.uhflogger.smartbox.radio.RadioDecision
 import com.uhflogger.smartbox.radio.ReaderRadio
@@ -199,6 +201,8 @@ object SmartboxCollector {
             refreshStale(repo, now)
             val mode = if (decision == RadioDecision.FOREGROUND) CollectMode.BLOCKING else CollectMode.BACKGROUND
             reportSeen(nearby, farms, mode, now)
+            // Passagem pelo bebedouro mesmo sem baixar (visto, fazenda de fora, sinal fraco…).
+            PassRecorder.observe(context, nearby, farms, selectedFarm(context), now)
 
             val box = AutoCollectRules.pickCandidate(nearby, farms, pauses, now)
             if (box == null) {
@@ -217,10 +221,23 @@ object SmartboxCollector {
         class Done(val result: DownloadResult) : Attempt()
     }
 
+    private fun selectedFarm(context: Context): Long? = BackendSettings.getFarmId(context).toLong().takeIf { it > 0 }
+
     /** Uma tentativa numa caixa. Sempre desconecta (o withSession garante). */
     private suspend fun collectOnce(context: Context, repo: SmartboxRepository, box: NearbySmartbox, farms: Set<Long>, mode: CollectMode) {
         val moduleId = box.adv.moduleId
         val control = DownloadControl()
+        // A candidata já é de uma fazenda do aparelho: a passagem sobe por ela.
+        // Lido ANTES da sessão: dentro do withSession só atribuição em memória,
+        // nada de disco/preferência enquanto o rádio está ocupado.
+        val selected = selectedFarm(context)
+        val pass = PassRecorder.Session(
+            moduleId = moduleId,
+            farmId = PassRules.passFarmFor(box.adv.farmId, farms, selected) ?: box.adv.farmId,
+            boxFarmId = box.adv.farmId.takeIf { it > 0 },
+            pendingBefore = box.adv.pending,
+            rssi = box.rssi,
+        )
         _state.update {
             State(
                 phase = Phase.CONNECTING, mode = mode, moduleId = moduleId, total = box.adv.pending,
@@ -239,6 +256,10 @@ object SmartboxCollector {
                         context, SmartboxTarget(box.address, moduleId), SmartboxTelemetry.Purpose.AUTO_COLLECT,
                         mode, control, box.rssi, box.seenAt,
                     ) { open ->
+                        // O CHALLENGE é mais novo que o anúncio.
+                        pass.boxFarmId = open.challenge.farmId.takeIf { it > 0 }
+                        pass.pendingBefore = open.challenge.pending
+                        pass.farmId = PassRules.passFarmFor(pass.boxFarmId, farms, selected) ?: pass.farmId
                         when {
                             open.challenge.mode != SmartboxMode.OPERATION -> Attempt.ConfigMode
                             // O anúncio pode estar velho: a fazenda que vale é a do CHALLENGE.
@@ -283,6 +304,15 @@ object SmartboxCollector {
             else -> AutoCollectRules.Outcome.FAILURE
         }
         if (outcome != null) pauses[moduleId] = AutoCollectRules.nextPause(pauses[moduleId], outcome, System.currentTimeMillis())
+        // Toda tentativa vira passagem, com ou sem leitura. Rádio ocupado pelo
+        // técnico e corte pelo leitor antes de abrir a sessão não são da caixa.
+        when {
+            error is SmartboxBusyException -> Unit
+            got is Attempt.Done -> PassRecorder.downloaded(context, pass, got.result)
+            got is Attempt.ConfigMode -> PassRecorder.blocked(context, pass, PassRules.Outcome.BLOCKED_CONFIG_MODE)
+            got is Attempt.OtherFarm -> PassRecorder.blocked(context, pass, PassRules.Outcome.BLOCKED_OTHER_FARM)
+            error != null -> PassRecorder.failed(context, pass, error!!)
+        }
         if (error != null && error !is SmartboxBusyException) {
             // Silencioso para o operador: a telemetria (Session Failed) já registrou.
             Log.w(TAG, "$moduleId: ${error?.javaClass?.simpleName}: ${error?.message} → $outcome")

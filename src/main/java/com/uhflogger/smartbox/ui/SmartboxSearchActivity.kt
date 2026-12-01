@@ -153,7 +153,13 @@ class SmartboxSearchActivity : AppCompatActivity() {
 
         val myFarmId = BackendSettings.getFarmId(this)
         val farms = BackendSettings.getFarms(this)
-        val farmTitle = if (myFarmId > 0) FarmLabel.of(myFarmId.toLong(), farms).title else null
+        // Fazendas do aparelho (a mesma regra da coleta): todas são "minhas".
+        val myFarms = com.uhflogger.smartbox.collect.SmartboxCollector.allowedFarms(this)
+        val farmTitle = when {
+            myFarmId <= 0 -> null
+            myFarms.size > 1 -> "Fazendas deste aparelho"
+            else -> FarmLabel.of(myFarmId.toLong(), farms).title
+        }
 
         renderStatus(nearby.size, status, activeId)
         lastResult?.let { (msg, isError) -> root.addView(noticeCard(msg, isError)) }
@@ -162,21 +168,21 @@ class SmartboxSearchActivity : AppCompatActivity() {
         }
 
         val sorted = nearby.values.sortedByDescending { it.rssi }
-        val mine = sorted.filter { myFarmId > 0 && it.adv.farmId == myFarmId.toLong() }
+        val mine = sorted.filter { myFarmId > 0 && it.adv.farmId in myFarms }
         val free = sorted.filter { it.adv.farmId == 0L }
-        val other = sorted.filter { it.adv.farmId != 0L && it.adv.farmId != myFarmId.toLong() }
+        val other = sorted.filter { it.adv.farmId != 0L && it.adv.farmId !in myFarms }
 
         section("${farmTitle ?: "Esta fazenda"} (${mine.size})")
         if (mine.isEmpty()) root.addView(mutedText("Nenhuma desta fazenda por perto."))
-        mine.forEach { root.addView(boxCard(it, myFarmId, farms)) }
+        mine.forEach { root.addView(boxCard(it, myFarmId, myFarms, farms)) }
 
         section("Não cadastradas (${free.size})")
         if (free.isEmpty()) root.addView(mutedText("Nenhuma sem fazenda por perto. Ela some enquanto outro aparelho está conectado nela."))
-        free.forEach { root.addView(boxCard(it, myFarmId, farms)) }
+        free.forEach { root.addView(boxCard(it, myFarmId, myFarms, farms)) }
 
         if (other.isNotEmpty()) {
             section("De outra fazenda (${other.size})")
-            other.forEach { root.addView(boxCard(it, myFarmId, farms)) }
+            other.forEach { root.addView(boxCard(it, myFarmId, myFarms, farms)) }
         }
     }
 
@@ -203,11 +209,11 @@ class SmartboxSearchActivity : AppCompatActivity() {
         }
     }
 
-    private fun boxCard(box: NearbySmartbox, myFarmId: Int, farms: List<Pair<Int, String>>): View {
+    private fun boxCard(box: NearbySmartbox, myFarmId: Int, myFarms: Set<Long>, farms: List<Pair<Int, String>>): View {
         val adv = box.adv
         val name = displayName(adv.moduleId)
         val flags = decodeStateFlags(adv.state)
-        val actions = FarmRules.allowedActions(adv, myFarmId.toLong())
+        val actions = FarmRules.allowedActions(adv, myFarms, myFarmId.toLong())
         val c = cardLayout()
 
         c.addView(TextView(this).apply {
@@ -217,6 +223,10 @@ class SmartboxSearchActivity : AppCompatActivity() {
             setTypeface(typeface, Typeface.BOLD)
         })
         c.addView(mutedText("${box.rssi} dBm · ${adv.pending} leitura(s) para baixar · ${adv.moduleId}"))
+        // Outra fazenda do aparelho: baixa normal, a leitura sobe por ela.
+        if (adv.farmId != 0L && adv.farmId in myFarms && adv.farmId != myFarmId.toLong()) {
+            c.addView(mutedText(FarmLabel.of(adv.farmId, farms).title))
+        }
 
         val badges = buildList {
             if (flags.configMode) add("Modo configuração: ${configReasonText(adv.reason)}")
@@ -236,7 +246,7 @@ class SmartboxSearchActivity : AppCompatActivity() {
             actions.transferBlockedByWifi -> c.addView(mutedText(
                 "Está em Wi-Fi e é ${FarmLabel.of(adv.farmId, farms).of}. Para trazer para esta fazenda, configure com uma chave de ativação desta fazenda.",
             ))
-            adv.farmId != 0L && adv.farmId != myFarmId.toLong() -> c.addView(mutedText(
+            adv.farmId != 0L && adv.farmId !in myFarms -> c.addView(mutedText(
                 "É ${FarmLabel.of(adv.farmId, farms).of}. Só um gestor pode transferir, pelo SpaceVis Field.",
             ))
         }
@@ -284,7 +294,9 @@ class SmartboxSearchActivity : AppCompatActivity() {
         lastResult = null
         rerender()
         lifecycleScope.launch {
-            val (msg, isError) = SmartboxActions.downloadNow(applicationContext, box, myFarmId) { received, remaining ->
+            val myFarms = com.uhflogger.smartbox.collect.SmartboxCollector.allowedFarms(applicationContext)
+            val selected = myFarmId.toLong().takeIf { it > 0 }
+            val (msg, isError) = SmartboxActions.downloadNow(applicationContext, box, myFarms, selected) { received, remaining ->
                 runOnUiThread {
                     busy = box.adv.moduleId to ("Baixando $name: $received" + (remaining?.let { " de ${received + it}" } ?: ""))
                     rerender()

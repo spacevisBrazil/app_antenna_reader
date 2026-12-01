@@ -141,4 +141,30 @@ class FarmRulesTest {
         assertEquals("Outra fazenda (código 65)", FarmLabel.of(65, farms).title)
         assertEquals("em outra fazenda (código 65)", FarmLabel.of(65, emptyList()).inFarm)
     }
+
+    // Aparelho de várias fazendas (Locks 119/120/122), com a 122 selecionada:
+    // bebedouro da 119 é "meu" (baixa), cadastrar vai para a selecionada.
+    @Test
+    fun `caixa de outra fazenda do aparelho baixa e configura`() {
+        val locks = setOf(119L, 120L, 122L)
+        val a = FarmRules.allowedActions(adv(119), locks, selectedFarmId = 122)
+        assertTrue(a.download && a.configure && a.diagnose && a.reboot)
+        assertFalse(a.register || a.transfer)
+        assertEquals(FarmRules.Section.MINE, FarmRules.section(119, locks))
+    }
+
+    @Test
+    fun `caixa de fazenda fora do aparelho continua sem acao`() {
+        val a = FarmRules.allowedActions(adv(7), setOf(119L, 122L), selectedFarmId = 122)
+        assertEquals(FarmRules.Actions(), a)
+        assertEquals(FarmRules.Section.OTHER, FarmRules.section(7, setOf(119L, 122L)))
+    }
+
+    @Test
+    fun `assinatura antiga equivale ao conjunto so com a selecionada`() {
+        assertEquals(
+            FarmRules.allowedActions(adv(85), 85),
+            FarmRules.allowedActions(adv(85), setOf(85L), selectedFarmId = 85),
+        )
+    }
 }
