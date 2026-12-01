@@ -18,6 +18,13 @@ import com.uhflogger.smartbox.ble.SmartboxTarget
 import com.uhflogger.smartbox.ble.SmartboxTelemetry
 import com.uhflogger.smartbox.data.RoomSmartboxRepository
 import com.uhflogger.smartbox.data.SmartboxRepository
+import com.uhflogger.smartbox.ble.displayName
+import com.uhflogger.smartbox.master.MasterRules
+import com.uhflogger.smartbox.master.MasterSnapshot
+import com.uhflogger.smartbox.master.MasterStore
+import com.uhflogger.smartbox.master.MasterSync
+import com.uhflogger.smartbox.master.MasterTelemetry
+import com.uhflogger.smartbox.master.RoomMasterStore
 import com.uhflogger.smartbox.passes.PassRecorder
 import com.uhflogger.smartbox.passes.PassRules
 import com.uhflogger.smartbox.radio.CollectMode
@@ -64,7 +71,14 @@ object SmartboxCollector {
     private const val STALE_CHECK_INTERVAL_MS = 60_000L
     private const val READER_WATCH_INTERVAL_MS = 500L
 
-    enum class Phase { OFF, WAITING_READER, PAUSED_FOR_TECHNICIAN, SEARCHING, CONNECTING, DOWNLOADING, DONE }
+    enum class Phase {
+        OFF, WAITING_READER, PAUSED_FOR_TECHNICIAN, SEARCHING, CONNECTING, DOWNLOADING,
+        /** Configuração master: "Conferindo configuração de SPV-…". */
+        CHECKING_CONFIG,
+        /** Configuração master: "Enviando configuração master para SPV-…". */
+        SENDING_MASTER,
+        DONE,
+    }
 
     data class State(
         val phase: Phase = Phase.OFF,
@@ -200,11 +214,16 @@ object SmartboxCollector {
             recordSeen(repo, nearby, farms, now)
             refreshStale(repo, now)
             val mode = if (decision == RadioDecision.FOREGROUND) CollectMode.BLOCKING else CollectMode.BACKGROUND
-            reportSeen(nearby, farms, mode, now)
+            reportSeen(context, nearby, farms, mode, now)
             // Passagem pelo bebedouro mesmo sem baixar (visto, fazenda de fora, modo configuração…).
             PassRecorder.observe(context, nearby, farms, selectedFarm(context), now)
 
-            val box = AutoCollectRules.pickCandidate(nearby, farms, pauses, now)
+            // Configuração master: "sem leituras" só bloqueia quem não precisa ser conferida (§5.2).
+            val master = masterSnapshot(context)
+            val needsCheck = { b: NearbySmartbox ->
+                MasterRules.needsCheck(master.master(b.adv.farmId), master.box(b.adv.farmId, b.adv.moduleId), b.adv.configCounter, now)
+            }
+            val box = AutoCollectRules.pickCandidate(nearby, farms, pauses, now, needsCheck)
             if (box == null) {
                 _state.update { it.copy(phase = Phase.SEARCHING, mode = null, moduleId = null) }
                 delay(PICK_INTERVAL_MS)
@@ -218,7 +237,7 @@ object SmartboxCollector {
     private sealed class Attempt {
         object ConfigMode : Attempt()
         object OtherFarm : Attempt()
-        class Done(val result: DownloadResult) : Attempt()
+        class Done(val result: DownloadResult, val master: MasterSync.Result? = null) : Attempt()
     }
 
     private fun selectedFarm(context: Context): Long? = BackendSettings.getFarmId(context).toLong().takeIf { it > 0 }
@@ -231,6 +250,15 @@ object SmartboxCollector {
         // Lido ANTES da sessão: dentro do withSession só atribuição em memória,
         // nada de disco/preferência enquanto o rádio está ocupado.
         val selected = selectedFarm(context)
+        // Master: foto lida ao conectar (P12) e o banco para gravar no meio da sessão.
+        val masterStore = masterStore(context)
+        val master = masterSnapshot(context)
+        var masterResult: MasterSync.Result? = null
+        // Descarga concluída nesta sessão: um corte ou queda DEPOIS dela (na master) não desfaz o que baixou.
+        var downloadDone: DownloadResult? = null
+        var masterDropped = false
+        // Em que pergunta da master a sessão está (para saber o que um corte forçado interrompeu).
+        var masterStep: MasterSync.Step? = null
         val pass = PassRecorder.Session(
             moduleId = moduleId,
             farmId = PassRules.passFarmFor(box.adv.farmId, farms, selected) ?: box.adv.farmId,
@@ -266,24 +294,49 @@ object SmartboxCollector {
                             open.challenge.farmId !in farms -> Attempt.OtherFarm
                             else -> {
                                 _state.update { it.copy(phase = Phase.DOWNLOADING, total = open.challenge.pending) }
-                                Attempt.Done(
-                                    // Leituras gravadas na fazenda da caixa: o envio sobe cada uma para a sua.
-                                    SmartboxDownloads.run(open, moduleId, open.challenge.farmId, repo, control) { p ->
-                                        _state.update {
-                                            it.copy(
-                                                received = p.received,
-                                                total = p.remaining?.let { r -> (p.received + r).toInt() } ?: it.total,
-                                                ratePerSecond = p.ratePerSecond,
-                                            )
-                                        }
-                                    },
-                                )
+                                // 1. DESCARGA sempre primeiro, mesmo com pend = 0 no anúncio.
+                                // Leituras gravadas na fazenda da caixa: o envio sobe cada uma para a sua.
+                                val result = SmartboxDownloads.run(open, moduleId, open.challenge.farmId, repo, control) { p ->
+                                    _state.update {
+                                        it.copy(
+                                            received = p.received,
+                                            total = p.remaining?.let { r -> (p.received + r).toInt() } ?: it.total,
+                                            ratePerSecond = p.ratePerSecond,
+                                        )
+                                    }
+                                }
+                                downloadDone = result
+                                // 2–7. Configuração master, na mesma sessão, só com a descarga em n = 0.
+                                if (!result.stoppedEarly && result.remaining == 0L) {
+                                    masterResult = runMaster(open, moduleId, box.adv.configCounter, master, masterStore, control) { masterStep = it }
+                                }
+                                Attempt.Done(result, masterResult)
                             }
                         }
                     }
                 } catch (e: CancellationException) {
                     // Cortado pelo yield: não é erro. Cancelamento do laço inteiro segue adiante.
                     if (!control.stopRequested) throw e
+                    if (masterResult == null) {
+                        when (masterStep) {
+                            // SET já pode ter saído: fica `aplicando`, pausa de falha e evento de queda.
+                            MasterSync.Step.SENDING -> {
+                                masterResult = MasterSync.Result(MasterSync.Outcome.SEND_CUT, text = "cortado pela leitura de brincos")
+                                masterDropped = true
+                            }
+                            // Nada foi escrito na smartbox: só o evento de erro.
+                            MasterSync.Step.CHECKING ->
+                                masterResult = MasterSync.Result(MasterSync.Outcome.CHECK_CUT, text = "cortado pela leitura de brincos")
+                            null -> Unit
+                        }
+                    }
+                    downloadDone?.let { attempt = Attempt.Done(it, masterResult) }
+                } catch (e: MasterSync.SessionDropped) {
+                    // Descarga feita; caiu no GET/SET da master: falha de conexão (regra atual).
+                    masterResult = e.result
+                    masterDropped = true
+                    downloadDone?.let { attempt = Attempt.Done(it, e.result) }
+                    error = e.cause ?: e
                 } catch (e: Throwable) {
                     error = e
                 }
@@ -295,6 +348,7 @@ object SmartboxCollector {
         val got = attempt
         val outcome = when {
             error is SmartboxBusyException -> null   // técnico usando o rádio: não é falha da caixa
+            masterDropped -> AutoCollectRules.Outcome.FAILURE
             got is Attempt.Done -> if (got.result.stoppedEarly) AutoCollectRules.Outcome.YIELDED else AutoCollectRules.Outcome.SUCCESS
             got is Attempt.ConfigMode -> AutoCollectRules.Outcome.CONFIG_MODE
             // Não é desta fazenda: pausa de sucesso; o anúncio novo já tira ela das candidatas.
@@ -318,6 +372,8 @@ object SmartboxCollector {
             Log.w(TAG, "$moduleId: ${error?.javaClass?.simpleName}: ${error?.message} → $outcome")
         }
 
+        masterResult?.let { reportMaster(moduleId, it) }
+
         val downloaded = (got as? Attempt.Done)?.result?.readings ?: control.received
         if (downloaded > 0) SmartboxUploadWorker.scheduleNow(context)
 
@@ -326,6 +382,57 @@ object SmartboxCollector {
             delay(DONE_SHOW_MS)
         }
         _state.update { it.copy(phase = Phase.SEARCHING, moduleId = null, received = 0, total = null) }
+    }
+
+    private fun masterStore(context: Context): MasterStore = RoomMasterStore.get(context)
+
+    /** Foto da master; falha no banco = segue sem master (a descarga nunca espera a configuração). */
+    private suspend fun masterSnapshot(context: Context): MasterSnapshot = withContext(Dispatchers.IO) {
+        try {
+            masterStore(context).snapshot()
+        } catch (e: Exception) {
+            Log.w(TAG, "master indisponível: ${e.javaClass.simpleName}: ${e.message}")
+            MasterSnapshot.EMPTY
+        }
+    }
+
+    /**
+     * Passos 2 a 7 do pedido (§5.3). Parar = yield do leitor, tela de técnico
+     * aberta ou o leitor pedindo o rádio (P17/P28); o cancelamento do laço
+     * chega como CancellationException.
+     */
+    private suspend fun runMaster(
+        open: com.uhflogger.smartbox.ble.OpenSession,
+        moduleId: String,
+        advCfg: Int,
+        snapshot: MasterSnapshot,
+        store: MasterStore,
+        control: DownloadControl,
+        onStepSeen: (MasterSync.Step) -> Unit,
+    ): MasterSync.Result = MasterSync.run(
+        session = open.session,
+        moduleId = moduleId,
+        farmId = open.challenge.farmId,
+        advCfg = advCfg,
+        snapshot = snapshot,
+        now = { System.currentTimeMillis() },
+        shouldStop = { control.stopRequested || holds.get() > 0 || ReaderRadio.decision() == RadioDecision.BLOCK },
+        onStep = { step ->
+            onStepSeen(step)
+            _state.update {
+                it.copy(phase = if (step == MasterSync.Step.CHECKING) Phase.CHECKING_CONFIG else Phase.SENDING_MASTER)
+            }
+        },
+        // Sempre sobre o registro atual do banco: nunca apaga exceção nem envios de D5 gravados por uma tela.
+        update = { transform -> withContext(Dispatchers.IO) { store.updateBox(open.challenge.farmId, moduleId, transform) } },
+    )
+
+    /** Um evento por desfecho: moduleId, desfecho e só os nomes dos campos. */
+    private fun reportMaster(moduleId: String, r: MasterSync.Result) {
+        if (r.outcome == MasterSync.Outcome.NOT_NEEDED) return
+        MasterSync.eventText(displayName(moduleId), r)?.let { Log.i(TAG, it) }
+        r.storeError?.let { Log.w(TAG, "$moduleId: master não gravada: $it") }
+        Analytics.track(MasterTelemetry.EVENT, MasterTelemetry.props(moduleId, r))
     }
 
     private suspend fun yieldWhenReaderClaimsRadio() {
@@ -337,12 +444,14 @@ object SmartboxCollector {
     }
 
     /** Uma linha por caixa vista com o veredito das regras (limitada por [CollectorTelemetry.shouldReportSeen]). */
-    private fun reportSeen(nearby: Collection<NearbySmartbox>, farms: Set<Long>, mode: CollectMode, now: Long) {
+    private suspend fun reportSeen(context: Context, nearby: Collection<NearbySmartbox>, farms: Set<Long>, mode: CollectMode, now: Long) {
         if (nearby.isEmpty()) return
         val readerState = ReaderRadio.current().telemetry
+        val master = masterSnapshot(context)
         for (box in nearby) {
             val moduleId = box.adv.moduleId
-            val verdict = CollectorTelemetry.verdict(AutoCollectRules.blockReason(box, farms, pauses[moduleId], now))
+            val needsCheck = MasterRules.needsCheck(master.master(box.adv.farmId), master.box(box.adv.farmId, moduleId), box.adv.configCounter, now)
+            val verdict = CollectorTelemetry.verdict(AutoCollectRules.blockReason(box, farms, pauses[moduleId], now, needsCheck))
             if (!CollectorTelemetry.shouldReportSeen(seenReports[moduleId], verdict, now)) continue
             seenReports[moduleId] = CollectorTelemetry.SeenReport(verdict, now)
             Analytics.track(CollectorTelemetry.EVENT_SEEN, CollectorTelemetry.seen(box, farms, verdict, readerState, mode.telemetry, now))

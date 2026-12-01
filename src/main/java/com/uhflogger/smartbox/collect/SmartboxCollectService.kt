@@ -112,6 +112,8 @@ class SmartboxCollectService : Service() {
             SmartboxCollector.Phase.CONNECTING -> "Smartbox: conectando em $name"
             SmartboxCollector.Phase.DOWNLOADING ->
                 "Smartbox $name: baixando ${fmt(s.received)}" + (s.total?.let { " de ${fmt(it)}" } ?: "")
+            SmartboxCollector.Phase.CHECKING_CONFIG -> "Conferindo configuração de $name…"
+            SmartboxCollector.Phase.SENDING_MASTER -> "Enviando configuração master para $name…"
             SmartboxCollector.Phase.DONE -> "Smartbox $name: ${fmt(s.doneReadings)} leituras guardadas"
             else -> "Smartbox: procurando…"
         }

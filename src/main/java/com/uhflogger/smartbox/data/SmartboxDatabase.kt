@@ -119,6 +119,10 @@ interface SmartboxDao {
     @Query("DELETE FROM smartbox_reading WHERE state = 1 AND COALESCE(sent_at, received_at) < :before")
     fun deleteSentBefore(before: Long)
 
+    /** Smartboxes que o app já cadastrou nesta fazenda (lista da configuração master). */
+    @Query("SELECT module_id FROM smartbox_module WHERE registered_farm_id = :farmId ORDER BY module_id")
+    fun modulesRegisteredIn(farmId: Long): List<String>
+
     @Query("SELECT * FROM smartbox_module WHERE pending_since IS NOT NULL")
     fun modulesWithPendingSince(): List<SmartboxModuleEntity>
 }

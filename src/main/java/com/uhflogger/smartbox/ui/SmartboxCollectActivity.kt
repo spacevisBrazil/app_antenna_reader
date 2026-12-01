@@ -112,6 +112,13 @@ class SmartboxCollectActivity : AppCompatActivity() {
                     "Falta cerca de ${AutoCollectRules.formatEta(remaining.toLong() / s.ratePerSecond)}"
                 } else ""
             }
+            Phase.CHECKING_CONFIG, Phase.SENDING_MASTER -> {
+                // A descarga já terminou; a conferência da master é curta (uma ou duas perguntas).
+                title.text = if (s.phase == Phase.CHECKING_CONFIG) "Conferindo configuração de $name…" else "Enviando configuração master para $name…"
+                bar.isIndeterminate = true
+                count.text = if (s.received > 0) "${nf.format(s.received)} leituras guardadas" else ""
+                eta.text = ""
+            }
             Phase.DONE -> {
                 title.text = "Pronto"
                 bar.isIndeterminate = false
