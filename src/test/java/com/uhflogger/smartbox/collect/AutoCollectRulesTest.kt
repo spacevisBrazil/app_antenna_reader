@@ -61,8 +61,57 @@ class AutoCollectRulesTest {
         assertEquals(Block.CONFIG_MODE, AutoCollectRules.blockReason(box(state = 1), mine, null, now))
         assertEquals(Block.PAUSED, AutoCollectRules.blockReason(box(), mine, AutoCollectRules.Pause(now + 1, 0, now - 20_000), now))
         assertEquals(Block.NO_READINGS, AutoCollectRules.blockReason(box(pending = 0), mine, null, now))
-        assertEquals(Block.WEAK_SIGNAL, AutoCollectRules.blockReason(box(rssi = -91), mine, null, now))
-        assertNull(AutoCollectRules.blockReason(box(rssi = -90), mine, null, now))
+        assertNull(AutoCollectRules.blockReason(box(), mine, null, now))
+    }
+
+    @Test
+    fun `master - sem leituras so bloqueia quem nao precisa conferir`() {
+        assertNull(AutoCollectRules.blockReason(box(pending = 0), mine, null, now, needsCheck = true))
+        assertEquals(Block.NO_READINGS, AutoCollectRules.blockReason(box(pending = 0), mine, null, now, needsCheck = false))
+        // Os outros bloqueios continuam valendo para a conferência.
+        assertEquals(Block.CONFIG_MODE, AutoCollectRules.blockReason(box(pending = 0, state = 1), mine, null, now, needsCheck = true))
+        assertEquals(Block.OTHER_FARM, AutoCollectRules.blockReason(box(pending = 0, farmId = 7), mine, null, now, needsCheck = true))
+        assertEquals(
+            Block.PAUSED,
+            AutoCollectRules.blockReason(box(pending = 0), mine, AutoCollectRules.Pause(now + 1, 0, now - 20_000), now, needsCheck = true),
+        )
+        assertNull(AutoCollectRules.blockReason(box(pending = 0, rssi = -100), mine, null, now, needsCheck = true))
+    }
+
+    @Test
+    fun `master - quem tem leituras vem sempre antes de quem so precisa conferir`() {
+        val check = box("A00000000001", pending = 0, rssi = -40)
+        val pend = box("B00000000002", pending = 1, rssi = -95)
+        val needs = { b: NearbySmartbox -> b.adv.moduleId == "A00000000001" }
+        assertEquals("B00000000002", AutoCollectRules.pickCandidate(listOf(check, pend), mine, emptyMap(), now, needs)?.adv?.moduleId)
+        assertEquals("A00000000001", AutoCollectRules.pickCandidate(listOf(check), mine, emptyMap(), now, needs)?.adv?.moduleId)
+        assertNull(AutoCollectRules.pickCandidate(listOf(check), mine, emptyMap(), now))
+    }
+
+    @Test
+    fun `sinal nao bloqueia - rssi -100 e candidata`() {
+        assertNull(AutoCollectRules.blockReason(box(rssi = -100), mine, null, now))
+        assertEquals("A00000000001", AutoCollectRules.pickCandidate(listOf(box("A00000000001", rssi = -100)), mine, emptyMap(), now)?.adv?.moduleId)
+    }
+
+    @Test
+    fun `empate de pendentes - -60 passa na frente de -95`() {
+        val weak = box("A00000000001", pending = 50, rssi = -95)
+        val strong = box("B00000000002", pending = 50, rssi = -60)
+        assertEquals("B00000000002", AutoCollectRules.pickCandidate(listOf(weak, strong), mine, emptyMap(), now)?.adv?.moduleId)
+    }
+
+    @Test
+    fun `caixa a -100 que falha - 3 tentativas seguidas e depois pausa de 1 min`() {
+        var p = AutoCollectRules.nextPause(null, Outcome.FAILURE, now)
+        p = AutoCollectRules.nextPause(p, Outcome.FAILURE, now)
+        p = AutoCollectRules.nextPause(p, Outcome.FAILURE, now)
+        assertEquals(now, p.until)
+        p = AutoCollectRules.nextPause(p, Outcome.FAILURE, now)
+        assertEquals(now + 60_000, p.until)
+        val far = box("F00000000001", pending = 900, rssi = -100, seenAt = now)
+        val near = box("N00000000002", pending = 10, rssi = -60, seenAt = now)
+        assertEquals("N00000000002", AutoCollectRules.pickCandidate(listOf(far, near), mine, mapOf("F00000000001" to p), now)?.adv?.moduleId)
     }
 
     @Test

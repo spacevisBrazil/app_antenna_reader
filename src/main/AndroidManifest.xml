@@ -91,6 +91,12 @@
             android:parentActivityName=".smartbox.ui.SmartboxSearchActivity" />
 
         <activity
+            android:name=".smartbox.ui.SmartboxMasterActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:parentActivityName=".SettingsActivity" />
+
+        <activity
             android:name=".smartbox.ui.SmartboxDiagnosticActivity"
             android:exported="false"
             android:parentActivityName=".smartbox.ui.SmartboxSearchActivity" />

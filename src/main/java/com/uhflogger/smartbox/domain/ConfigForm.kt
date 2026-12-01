@@ -270,6 +270,8 @@ object ConfigForms {
         val lines: List<String>,
         /** Bluetooth → Wi-Fi: título "Passar para Wi-Fi?" e botão de ação destrutiva. */
         val toWifi: Boolean,
+        /** Só os NOMES dos campos que mudaram (sem valores): telemetria e eventos da master. */
+        val fields: List<String> = emptyList(),
     )
 
     private fun envioLabel(e: Envio) = if (e == Envio.WIFI) "Wi-Fi" else "Bluetooth"
@@ -307,8 +309,10 @@ object ConfigForms {
 
     fun summarizeChanges(original: ConfigForm, form: ConfigForm): ChangeSummary {
         val lines = mutableListOf<String>()
+        val fields = mutableListOf<String>()
         fun line(label: String, before: String?, after: String) {
             lines += if (before == null) "• $label: $after" else "• $label: $before → $after"
+            fields += fieldName(label)
         }
 
         if (original.envio != form.envio) line("Envio", envioLabel(original.envio), envioLabel(form.envio))
@@ -361,7 +365,19 @@ object ConfigForms {
                 hms(form.num("w1_eh"), form.num("w1_em"), form.num("w1_es")),
             )
         }
-        return ChangeSummary(lines, original.envio == Envio.BLUETOOTH && form.envio == Envio.WIFI)
+        return ChangeSummary(lines, original.envio == Envio.BLUETOOTH && form.envio == Envio.WIFI, fields)
+    }
+
+    /**
+     * Nome curto do campo a partir do rótulo do resumo: sem o grupo e sem a
+     * unidade. "Leitor RFID · Potência (dBm)" → "Potência";
+     * "Modo Window · Window 1 · Tempo lendo (s)" → "Window 1 · Tempo lendo".
+     */
+    fun fieldName(label: String): String {
+        val parts = label.split(" · ")
+        val tail = if (parts.size > 1) parts.drop(1).joinToString(" · ") else label
+        val name = tail.replace(Regex("\\s*\\([^)]*\\)$"), "").trim()
+        return if (parts.size == 2 && parts[0] == "Modo Window" && name == "Ligado") "Modo Window" else name
     }
 
     // ── Serialização do SET_CONFIG (12.5.3) ─────────────────────────────────

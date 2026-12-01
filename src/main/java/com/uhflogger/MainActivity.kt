@@ -318,6 +318,10 @@ class MainActivity : AppCompatActivity() {
             s.phase == SmartboxCollector.Phase.WAITING_READER -> "Smartbox: aguardando a leitura parar"
             s.mode == CollectMode.BACKGROUND && s.phase == SmartboxCollector.Phase.DOWNLOADING ->
                 "Smartbox $name: baixando ${fmt(s.received)}" + (s.total?.let { " de ${fmt(it)}" } ?: "")
+            s.mode == CollectMode.BACKGROUND && s.phase == SmartboxCollector.Phase.CHECKING_CONFIG ->
+                "Conferindo configuração de $name…"
+            s.mode == CollectMode.BACKGROUND && s.phase == SmartboxCollector.Phase.SENDING_MASTER ->
+                "Enviando configuração master para $name…"
             else -> null
         }
         binding.tvSmartboxStatus.text = status

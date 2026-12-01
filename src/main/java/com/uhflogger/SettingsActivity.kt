@@ -138,6 +138,13 @@ class SettingsActivity : AppCompatActivity() {
             startActivity(android.content.Intent(this,
                 com.uhflogger.smartbox.ui.SmartboxSearchActivity::class.java))
         }
+        // Master: uma configuração por fazenda que a coleta automática aplica nas smartboxes.
+        buildRow(root, "Configuração master",
+            if (com.uhflogger.smartbox.ble.FieldKey.isConfigured) "Configuração padrão das smartboxes" else "Não configurada neste build",
+            ROW_SMARTBOX_MASTER) {
+            startActivity(android.content.Intent(this,
+                com.uhflogger.smartbox.ui.SmartboxMasterActivity::class.java))
+        }
         // Ligada por padrão; desligar é coisa de suporte (o operador não decide).
         buildRow(root, "Coleta automática",
             if (com.uhflogger.smartbox.SmartboxPrefs.isAutoEnabled(this)) "Ligada" else "Desligada",
@@ -1042,6 +1049,7 @@ class SettingsActivity : AppCompatActivity() {
         private const val ROW_SMARTBOX_AUTO   = 2013
         private const val ROW_ROYALRAY_PORTS  = 2014
         private const val ROW_ROYALRAY_POWER  = 2015
+        private const val ROW_SMARTBOX_MASTER = 2099
         private const val ROW_ROYALRAY_MODE   = 2016
     }
 }

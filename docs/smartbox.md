@@ -210,3 +210,29 @@ Contrato com o firmware (`domain/ConfigForm.kt`, puro, porte do `configForm.ts` 
 - "Padrão de fábrica" mantém envio, rede, senha e chave.
 - Os modelos salvos não guardam a chave de ativação. A senha do Wi-Fi fica cifrada com uma
   chave do **Android Keystore**.
+
+## Configuração master
+
+Em **Configurações → Smartbox (técnico) → Configuração master** o técnico monta uma
+configuração por **fazenda** (a selecionada), sem conectar em nenhuma smartbox, e liga o
+**Envio automático da configuração master**. Pedido completo: `PEDIDO_CONFIG_MASTER.md`
+(decisões D1–D8, problemas P1–P31).
+
+- **Sempre Bluetooth** (`envio=1`), sem rede, senha, chave nem `farm_id`. O editor reaproveita
+  os grupos Leitor RFID e Modo Window da tela Configurar (`ui/ConfigFormParts.kt`).
+- **Só dentro da coleta automática**: com a coleta desligada o interruptor fica desabilitado.
+  Na mesma sessão, depois da descarga terminar com `n = 0`: `GET_CONFIG` → compara só leitor,
+  Window e envio (por valor; extras e fazenda não entram) → se diferente, grava `aplicando` e
+  manda `SET_CONFIG` com os extras desta smartbox de volta → desconecta (ela reinicia).
+- **Quem é conferida** (`MasterRules.needsCheck`): sem registro, master nova, `cfg` do anúncio
+  diferente do conferido (só igualdade), `aplicando`/`aplicada`, ou `erro` depois da espera
+  (10 min × 2^(n−1), até 2 h). Para essas, "sem leituras" não bloqueia a coleta.
+- **No máximo 2 envios automáticos por smartbox em 24 h**; passou disso, `nao_ficou` até
+  "Tentar de novo". Exceção por smartbox ("Não aplicar a master nesta smartbox").
+- **Banco próprio** `smartbox_master.db` (`config_master`, `config_master_box`), como o das
+  passagens: o `smartbox.db` com as leituras pendentes não muda de versão.
+- Na tela Configurar: "Aplicar Master" primeiro nos modelos, a linha "Master: igual /
+  diferente (N campos) / exceção", o interruptor da exceção, o aviso de conflito no salvar e a
+  conferência limpa depois de salvar.
+
+Código: `smartbox/master/` (`MasterRules` puro, `MasterSync` dentro da sessão, `MasterStore`).
