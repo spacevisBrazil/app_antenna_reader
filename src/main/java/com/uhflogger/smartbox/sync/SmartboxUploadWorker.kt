@@ -15,6 +15,8 @@ import com.uhflogger.backend.DeviceAuthManager
 import com.uhflogger.smartbox.collect.SmartboxCollector
 import com.uhflogger.smartbox.SmartboxPrefs
 import com.uhflogger.smartbox.data.RoomSmartboxRepository
+import com.uhflogger.smartbox.passes.PassUploader
+import com.uhflogger.smartbox.passes.RoomPassStore
 import java.util.concurrent.TimeUnit
 
 /**
@@ -47,7 +49,20 @@ class SmartboxUploadWorker(context: Context, params: WorkerParameters) : Worker(
                 "${summary.otherFarmPending} de outra fazenda paradas, ${summary.errors.size} erro(s), parou=${summary.stoppedBecause}",
         )
         SmartboxPrefs.setLastUpload(ctx, summary)
+        // Passagens (com ou sem leitura) depois das leituras; com a rede ruim
+        // (envio das leituras parou) nem tenta. Falha aqui não muda o resultado
+        // do worker: a fila fica e sobe no próximo envio.
+        if (!summary.retryLater) uploadPasses(ctx)
         return if (summary.retryLater) Result.retry() else Result.success()
+    }
+
+    private fun uploadPasses(ctx: Context) {
+        try {
+            val s = PassUploader.upload(RoomPassStore.get(ctx), PassUploader.Backend(ctx), { System.currentTimeMillis() })
+            Log.i(TAG, "passagens: ${s.sent} enviadas, ${s.rejected} recusadas, parou=${s.stoppedBecause}")
+        } catch (e: Exception) {
+            Log.w(TAG, "passagens não enviadas: ${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     /**
@@ -83,6 +98,19 @@ class SmartboxUploadWorker(context: Context, params: WorkerParameters) : Worker(
          */
         fun scheduleFarmsRefreshIfDue(context: Context) {
             if (isFarmsRefreshDue(SmartboxPrefs.lastFarmsRefresh(context), System.currentTimeMillis())) scheduleNow(context)
+        }
+
+        /**
+         * Pedido das passagens: agenda só se NÃO há envio na fila (KEEP). Com
+         * APPEND, um caminhão sem rede empilharia um pedido por passagem no
+         * WorkManager; o envio que já está na fila sobe as passagens junto.
+         */
+        fun scheduleIfIdle(context: Context) {
+            val request = OneTimeWorkRequestBuilder<SmartboxUploadWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
         }
 
         fun scheduleNow(context: Context) {

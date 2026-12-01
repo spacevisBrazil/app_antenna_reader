@@ -14,6 +14,8 @@ import com.uhflogger.smartbox.ble.Status
 import com.uhflogger.smartbox.ble.buildSetFarm
 import com.uhflogger.smartbox.ble.displayName
 import com.uhflogger.smartbox.ble.parseFarmResult
+import com.uhflogger.smartbox.passes.PassRecorder
+import com.uhflogger.smartbox.passes.PassRules
 import com.uhflogger.smartbox.radio.CollectMode
 import com.uhflogger.smartbox.sync.SmartboxApi
 import kotlinx.coroutines.Dispatchers
@@ -65,19 +67,27 @@ object SmartboxActions {
     }
 
     /**
-     * Baixar agora (seção 11.3), só em smartbox desta fazenda: a mesma descarga
-     * da coleta automática, ignorando pausa. No fim, avisa o envio.
+     * Baixar agora (seção 11.3), em smartbox de QUALQUER fazenda do aparelho
+     * ([myFarms], a mesma regra da coleta automática): a mesma descarga,
+     * ignorando pausa. A leitura fica na fazenda da caixa (o envio sobe cada uma
+     * pela sua). Toda tentativa vira passagem. No fim, avisa o envio.
      * @return texto do resultado e se foi erro
      */
     suspend fun downloadNow(
         context: Context,
         box: NearbySmartbox,
-        myFarmId: Int,
+        myFarms: Set<Long>,
+        selectedFarmId: Long?,
         onProgress: (Int, Long?) -> Unit,
     ): Pair<String, Boolean> {
         if (!FieldKey.isConfigured) return FieldKey.NOT_CONFIGURED_MESSAGE to true
         val name = displayName(box.adv.moduleId)
         val repo = com.uhflogger.smartbox.data.RoomSmartboxRepository.get(context)
+        val fallbackFarm = PassRules.passFarmFor(null, myFarms, selectedFarmId)
+        val pass = fallbackFarm?.let {
+            PassRecorder.Session(box.adv.moduleId, it, box.adv.farmId.takeIf { f -> f > 0 }, box.adv.pending, box.rssi)
+        }
+        var blocked = false
         return try {
             val result = SmartboxConnection.withSession(
                 context = context,
@@ -88,20 +98,29 @@ object SmartboxActions {
                 advRssi = box.rssi,
                 advSeenAt = box.seenAt,
             ) { open ->
+                pass?.apply {
+                    boxFarmId = open.challenge.farmId.takeIf { it > 0 }
+                    pendingBefore = open.challenge.pending
+                    farmId = PassRules.passFarmFor(boxFarmId, myFarms, selectedFarmId) ?: farmId
+                }
                 if (open.challenge.mode != com.uhflogger.smartbox.ble.SmartboxMode.OPERATION) {
                     throw com.uhflogger.smartbox.ble.DownloadException(
                         "smartbox em modo configuração: a descarga só funciona no modo operação Bluetooth",
                         com.uhflogger.smartbox.ble.DownloadException.Kind.CONFIG_MODE,
                     )
                 }
-                // O anúncio pode estar velho: só baixa se a smartbox É desta fazenda agora.
-                if (open.challenge.farmId != myFarmId.toLong()) {
-                    throw SmartboxConnectException("não é mais desta fazenda; nada baixado")
+                // O anúncio pode estar velho: só baixa se a smartbox É de uma fazenda do aparelho agora.
+                if (open.challenge.farmId !in myFarms) {
+                    blocked = true
+                    pass?.let { PassRecorder.blocked(context, it, PassRules.Outcome.BLOCKED_OTHER_FARM) }
+                    throw SmartboxConnectException("não é de nenhuma fazenda deste aparelho; nada baixado")
                 }
-                com.uhflogger.smartbox.collect.SmartboxDownloads.run(open, box.adv.moduleId, myFarmId.toLong(), repo, com.uhflogger.smartbox.ble.DownloadControl()) {
+                // Gravada na fazenda da CAIXA: o envio sobe cada leitura pela sua fazenda.
+                com.uhflogger.smartbox.collect.SmartboxDownloads.run(open, box.adv.moduleId, open.challenge.farmId, repo, com.uhflogger.smartbox.ble.DownloadControl()) {
                     onProgress(it.received, it.remaining)
                 }
             }
+            pass?.let { PassRecorder.downloaded(context, it, result) }
             if (result.readings > 0) com.uhflogger.smartbox.sync.SmartboxUploadWorker.scheduleNow(context)
             "$name: ${result.readings} leitura(s) baixada(s), enviando ao servidor." to false
         } catch (e: SmartboxBusyException) {
@@ -109,6 +128,7 @@ object SmartboxActions {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!blocked) pass?.let { PassRecorder.failed(context, it, e) }
             "$name: ${e.message ?: e.javaClass.simpleName}. Chegue mais perto e tente de novo." to true
         }
     }

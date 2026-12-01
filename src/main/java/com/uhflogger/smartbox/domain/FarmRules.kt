@@ -12,9 +12,13 @@ import com.uhflogger.smartbox.ble.decodeStateFlags
  * então a defesa contra mexer em caixa alheia mora AQUI, na interface:
  * - outra fazenda: nenhuma ação (Transferir é de gestor, e o UHF Logger não tem gestor);
  * - Configurar / Diagnóstico / Reiniciar: só se a caixa é minha ou sem fazenda;
- * - Baixar: só se é minha (o envio só sobe leitura da minha fazenda).
+ * - Baixar: só se é minha.
  *
- * "Minha fazenda" = a selecionada no seletor (decisão H4).
+ * "Minha" = de QUALQUER fazenda da conta do aparelho (users_farms + a
+ * selecionada), a mesma regra da coleta automática ([com.uhflogger.smartbox.collect.AutoCollectRules.allowedFarms]).
+ * O vagão que atende um grupo de fazendas (Locks 119/120/122) baixa todas; cada
+ * leitura sobe pela fazenda da caixa, então os dados não se misturam.
+ * Cadastrar (caixa sem fazenda) continua indo para a SELECIONADA.
  */
 object FarmRules {
 
@@ -27,9 +31,11 @@ object FarmRules {
 
     enum class Section { MINE, UNREGISTERED, OTHER }
 
-    fun section(boxFarmId: Long, myFarmId: Long): Section = when {
+    fun section(boxFarmId: Long, myFarmId: Long): Section = section(boxFarmId, setOf(myFarmId))
+
+    fun section(boxFarmId: Long, myFarms: Set<Long>): Section = when {
         boxFarmId == 0L -> Section.UNREGISTERED
-        boxFarmId == myFarmId -> Section.MINE
+        boxFarmId in myFarms -> Section.MINE
         else -> Section.OTHER
     }
 
@@ -47,12 +53,16 @@ object FarmRules {
         val factoryReset: Boolean = false,
     )
 
-    fun allowedActions(adv: Advertisement, myFarmId: Long, isManager: Boolean = IS_MANAGER): Actions {
+    fun allowedActions(adv: Advertisement, myFarmId: Long, isManager: Boolean = IS_MANAGER): Actions =
+        allowedActions(adv, setOf(myFarmId), myFarmId, isManager)
+
+    /** [myFarms] = fazendas do aparelho; [selectedFarmId] = destino do cadastro. */
+    fun allowedActions(adv: Advertisement, myFarms: Set<Long>, selectedFarmId: Long, isManager: Boolean = IS_MANAGER): Actions {
         if (adv.proto != SmartboxProtocol.VERSION) return Actions(needsAppUpdate = true)
         // Sem fazenda selecionada no aparelho: nada que mexa em fazenda.
-        if (myFarmId <= 0) return Actions()
+        if (selectedFarmId <= 0) return Actions()
 
-        val section = section(adv.farmId, myFarmId)
+        val section = section(adv.farmId, myFarms.filter { it > 0 }.toSet() + selectedFarmId)
         val wifi = decodeStateFlags(adv.state).wifi
         val mineOrFree = section != Section.OTHER
         return Actions(
