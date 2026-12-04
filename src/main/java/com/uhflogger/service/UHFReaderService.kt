@@ -4,6 +4,8 @@ import com.uhflogger.smartbox.radio.RadioPolicy
 import com.uhflogger.smartbox.radio.ReaderRadio
 import com.uhflogger.analytics.Analytics
 import com.uhflogger.analytics.ConnectionTelemetry
+import com.uhflogger.analytics.ProductTelemetry
+import com.uhflogger.backend.BackendSettings
 import com.uhflogger.analytics.ConnectionTelemetry.DropReason
 import com.uhflogger.analytics.ConnectionTelemetry.Step
 import android.app.Notification
@@ -524,6 +526,9 @@ class UHFReaderService : Service(), SensorEventListener {
     // Telemetria de conexão (ver analytics/ConnectionTelemetry e docs/analytics.md).
     // Só OBSERVA o estado — nada aqui participa de decisão de conexão/reconexão.
     @Volatile private var connectStartedAt   = 0L  // início da tentativa atual (startCapture)
+    // Primeira abertura de porta da sessão de captura (0 = ainda não abriu). Base
+    // do `Capture Started` / duração do `Capture Finished`; não muda nas retomadas.
+    @Volatile private var captureSessionStartedAt = 0L
     @Volatile private var connectionOpenedAt = 0L  // quando a conexão atual ficou de pé
     // Escrito pelos loops ANTES de chamar startCapture(); 0 = início manual/retomada.
     @Volatile private var reconnectAttempt   = 0
@@ -743,6 +748,7 @@ class UHFReaderService : Service(), SensorEventListener {
         startLocationAndSensors()
 
         if (!resuming) {
+            captureSessionStartedAt = 0L
             totalCount.set(0)
             tagsSinceLastSave.set(0)
             autoSaveTagCount    = SettingsManager.getAutoSaveTags(ctx)
@@ -1096,6 +1102,10 @@ class UHFReaderService : Service(), SensorEventListener {
 
             val tagCount = totalCount.get()
             val fileName = drainAndFinalize(d1Expired, winnixStopTemp)
+            trackCaptureFinished(
+                if (userInitiated) ProductTelemetry.FinishReason.USER else ProductTelemetry.FinishReason.SYSTEM,
+                tagCount, fileName,
+            )
             updateNotification("Captura encerrada — $tagCount tags")
             totalCount.set(0)
             tagFilterEngine?.resetNewEntriesSeen()
@@ -1128,6 +1138,7 @@ class UHFReaderService : Service(), SensorEventListener {
             if (expired.isNotEmpty()) totalCount.addAndGet(expired.size)
             val tagCount = totalCount.get()
             val fileName = drainAndFinalize(expired, "")
+            trackCaptureFinished(ProductTelemetry.FinishReason.AFTER_ERROR, tagCount, fileName)
             totalCount.set(0)
             tagFilterEngine?.resetNewEntriesSeen()
             // GPS/bússola/wakelock continuam ativos — ver onCreate/onDestroy.
@@ -2057,6 +2068,44 @@ class UHFReaderService : Service(), SensorEventListener {
                     attempt    = connectAttempt,
                     resuming   = resuming,
                     deviceName = deviceName,
+                ),
+            )
+            // Produto: a captura começou de fato na PRIMEIRA porta aberta da sessão
+            // (também quando ela só abriu pelo loop de reconexão). Retomadas depois
+            // de queda já são `Reader Connection Opened` com resuming=true.
+            if (captureSessionStartedAt == 0L) {
+                captureSessionStartedAt = now
+                val ctx = appContext
+                Analytics.track(
+                    ProductTelemetry.EVENT_CAPTURE_STARTED,
+                    ProductTelemetry.captureStarted(
+                        transport       = ConnectionTelemetry.transport(isBt),
+                        antennaType     = activeAntennaType,
+                        filterEnabled   = filterEnabled,
+                        autoSaveTags    = autoSaveTagCount,
+                        autoSaveMinutes = autoSaveIntervalMin,
+                        farmId          = ctx?.let { BackendSettings.getFarmId(it) } ?: 0,
+                        backendEnabled  = ctx?.let { BackendSettings.isEnabled(it) } ?: false,
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Fim da sessão de captura (Parar, Parar após erro, ou o Android derrubando o serviço). */
+    private fun trackCaptureFinished(reason: String, tagCount: Int, fileName: String?) {
+        runCatching {
+            val startedAt = captureSessionStartedAt
+            captureSessionStartedAt = 0L
+            Analytics.track(
+                ProductTelemetry.EVENT_CAPTURE_FINISHED,
+                ProductTelemetry.captureFinished(
+                    reason      = reason,
+                    tagCount    = tagCount,
+                    durationMs  = if (startedAt > 0) System.currentTimeMillis() - startedAt else null,
+                    transport   = if (startedAt > 0) ConnectionTelemetry.transport(activeIsBluetooth) else null,
+                    antennaType = activeAntennaType,
+                    fileSaved   = fileName != null,
                 ),
             )
         }

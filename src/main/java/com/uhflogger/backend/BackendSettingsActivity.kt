@@ -9,6 +9,9 @@ import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import com.uhflogger.R
+import com.uhflogger.analytics.Analytics
+import com.uhflogger.analytics.AnalyticsBindings
+import com.uhflogger.analytics.ProductTelemetry
 import com.uhflogger.drive.DriveMonitorService
 import com.uhflogger.ui.Brand
 import java.util.concurrent.Executors
@@ -248,6 +251,16 @@ class BackendSettingsActivity : AppCompatActivity() {
         tvStatus.text = "Ativando…"
         io.submit {
             val result = runCatching { DeviceAuthManager.activate(this, code) }
+            result.fold(
+                onSuccess = { Analytics.track(ProductTelemetry.EVENT_LOGIN_SUCCESS, ProductTelemetry.loginSuccess()) },
+                onFailure = { e ->
+                    val reason = (e as? DeviceAuthManager.AuthException)?.reason
+                        // BackendApi já converte falha de rede em status 0 (AuthException);
+                        // o que sobra é resposta que o app não soube ler.
+                        ?: ProductTelemetry.LoginFailure.SERVER_ERROR
+                    Analytics.track(ProductTelemetry.EVENT_LOGIN_FAILED, ProductTelemetry.loginFailed(reason))
+                },
+            )
             runOnUiThread {
                 // A ativação em si JÁ ACONTECEU e está persistida — se a tela
                 // sumiu no meio, só a atualização visual é descartada.
@@ -323,6 +336,7 @@ class BackendSettingsActivity : AppCompatActivity() {
             .setCancelable(cancelavel)
             .setItems(nomes) { _, i ->
                 val f = opcoes[i]
+                AnalyticsBindings.markFarmChangeFromSelector()
                 BackendSettings.setFarm(this, f.id, f.name)
                 etFarmId.setText(f.id.toString())
                 toast("Fazenda: ${f.name}")

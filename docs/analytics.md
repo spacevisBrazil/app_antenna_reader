@@ -22,6 +22,20 @@ e por que o envio ao backend para. Antes disso só existia `Log.e` no aparelho.
 | `device_model` / `device_manufacturer` / `os_version` | `Build.MODEL` / `Build.MANUFACTURER` / `Build.VERSION.RELEASE` |
 | `environment` | flavor: `prd` (o `hml` não envia) |
 | `device_id` | `DeviceIdentity.readerId()`, o mesmo `reader_id` que vai ao backend. Também é o `distinct_id`. |
+| `platform` | sempre `antenna` — mesmo eixo do hand held (`mobile`) e da plataforma (`web`) |
+| `current_farm_id` / `current_farm_name` | fazenda selecionada no Servidor SpaceVis (id como texto, igual hand held/web; vazio sem fazenda) |
+| `device_mode` | sempre `antenna` |
+| `device_name` | nome do aparelho (o mesmo `reader_name` do backend e da pasta do Drive) |
+| `device_account` | e-mail da conta-device da ativação |
+| `activated` | o aparelho tem sessão ou segredo de ativação |
+| `screen` | última tela aberta (ver `Screen Viewed`) |
+
+Fazenda, conta e perfil acompanham o `backend_prefs` sozinhos (`AnalyticsBindings`): quem grava
+a fazenda não precisa lembrar do analytics.
+
+**Perfil (People):** um por aparelho (`distinct_id` = `reader_id`, como o bastão compartilhado do
+hand held): `$name` (nome do aparelho), `device_account`, `farms`, `farms_count`,
+`current_farm_name`, `app_version`, `platform`.
 
 ## Eventos
 
@@ -110,6 +124,28 @@ então com o aparelho offline cada retry gera um evento com `status = 0`.
 | `step` | `open_capture` \| `send_batch` \| `close_capture` \| `exception` |
 | `status` | HTTP status; `0` = sem conexão; ausente quando `step = exception` |
 | `error_name`, `error_message` | só quando `step = exception` |
+
+### Uso do app (produto)
+
+Mesmos nomes e propriedades do hand held e da web quando o conceito é o mesmo, para um
+gráfico cobrir as três plataformas separadas por `platform`. Código:
+`analytics/ProductTelemetry.kt` (pura, testada) e `analytics/AnalyticsBindings.kt` (ligação).
+
+| Evento | Quando | Propriedades |
+|---|---|---|
+| `App Opened` | app veio para o primeiro plano (0 → 1 Activity visível) | `cold_start` (primeira vez no processo) |
+| `Screen Viewed` | Activity entrou em foco com tela diferente da anterior | `screen`, `previous_screen` (nome da classe em kebab: `main`, `settings`, `backend-settings`, `smartbox-search`…) |
+| `login_success` | ativação por chave deu certo | `method` = `device_key` |
+| `login_failed` | ativação por chave falhou | `method`, `reason`: `invalid_credentials` (400/404), `rate_limited` (429), `network`, `server_error`, `not_configured` |
+| `Farm Switched` | fazenda mudou DE uma PARA outra (a primeira não conta) | `from_farm_id`, `to_farm_id`, `to_farm_name`, `source` (`selector` / `auto`) |
+| `Capture Started` | primeira porta aberta da sessão de captura (também quando só abriu pelo loop de reconexão) | `transport`, `antenna_type`, `filter_enabled`, `auto_save_tags`, `auto_save_minutes`, `farm_id`, `backend_enabled` |
+| `Capture Finished` | fim da sessão | `reason` (`user` = Parar; `after_error` = Parar depois de queda; `system` = Android derrubou o serviço e a captura retoma no próximo start), `tag_count`, `duration_ms`/`duration_min` (null se nunca abriu), `transport`, `antenna_type`, `file_saved` |
+| `Capture Uploaded` | um arquivo terminou de subir e foi fechado no servidor | `farm_id`, `reading_lines`, `lag_ms` (da última escrita no arquivo até fechar no servidor) |
+| `Setting Changed` | valor de um ajuste de fato mudou (lista fechada em `TRACKED_SETTINGS`; nunca token/segredo/estado interno) | `setting` (ex.: `winnix_power_dbm`, `backend.enabled`, `smartbox.auto_collect_enabled`), `value` |
+| `App Error` | crash do processo | `source` = `global`, `fatal`, `error_name`, `message`, `thread`. Gravado com `commit()` no crash e enviado no **próximo** início do processo (o SDK não chega a gravar a fila antes de o processo morrer) |
+
+`Capture Started` → `Capture Finished` → `Capture Uploaded` é o funil do trato: lido no campo,
+chegou à plataforma, e quanto demorou.
 
 ### Smartbox (bebedouro)
 

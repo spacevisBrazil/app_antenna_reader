@@ -2,6 +2,7 @@ package com.uhflogger.backend
 
 import com.uhflogger.analytics.Analytics
 import com.uhflogger.analytics.ConnectionTelemetry
+import com.uhflogger.analytics.ProductTelemetry
 import android.content.Context
 import android.util.Log
 import androidx.work.BackoffPolicy
@@ -171,6 +172,7 @@ class BackendUploadWorker(
             if (!closeCapture(captureId, token, farmId)) return false
             BackendUploadStore.markClosed(context, path)
             Log.i(TAG, "Captura de ${file.name} fechada no servidor")
+            trackCaptureUploaded(farmId, confirmed, file)
             FileRetention.onBackendDone(context, file)
         }
         return true
@@ -291,6 +293,20 @@ class BackendUploadWorker(
      * Dispara por passada do worker que falhou — offline, cada retry gera um
      * evento com status 0, o que também mede quanto tempo o aparelho fica sem rede.
      */
+    /** Contraparte do `Upload Failed`: uma por arquivo, quando ele fecha no servidor. */
+    private fun trackCaptureUploaded(farmId: Int, readingLines: Int, file: File) {
+        runCatching {
+            val lastWrite = file.lastModified()
+            Analytics.track(
+                ProductTelemetry.EVENT_CAPTURE_UPLOADED,
+                ProductTelemetry.captureUploaded(
+                    farmId, readingLines,
+                    if (lastWrite > 0) System.currentTimeMillis() - lastWrite else null,
+                ),
+            )
+        }
+    }
+
     private fun trackUploadFailed(step: String, status: Int?, error: Throwable? = null) {
         runCatching {
             Analytics.track(

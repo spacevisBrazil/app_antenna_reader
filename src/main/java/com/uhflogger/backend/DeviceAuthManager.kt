@@ -2,6 +2,7 @@ package com.uhflogger.backend
 
 import android.content.Context
 import android.util.Log
+import com.uhflogger.analytics.ProductTelemetry
 import org.json.JSONObject
 
 /**
@@ -22,7 +23,11 @@ object DeviceAuthManager {
     // um lote faria a leitura voltar como 401 e o lote inteiro ser refeito.
     private const val RENEW_MARGIN_MS = 5 * 60 * 1000L
 
-    class AuthException(message: String) : Exception(message)
+    /** @param reason código do `login_failed` (ver ProductTelemetry.LoginFailure). */
+    class AuthException(
+        message: String,
+        val reason: String = ProductTelemetry.LoginFailure.SERVER_ERROR,
+    ) : Exception(message)
 
     /**
      * Resultado da ativação. A fazenda vem do servidor quando ele consegue
@@ -48,19 +53,20 @@ object DeviceAuthManager {
      */
     fun activate(context: Context, code: String): ActivationResult {
         val baseUrl = BackendSettings.getBaseUrl(context)
-        if (baseUrl.isEmpty()) throw AuthException("Configure o endereço do servidor primeiro")
+        if (baseUrl.isEmpty()) throw AuthException("Configure o endereço do servidor primeiro", ProductTelemetry.LoginFailure.NOT_CONFIGURED)
 
         val response = BackendApi.post(
             "$baseUrl/api/auth/device/activate",
             JSONObject().put("code", code.trim()),
         )
 
-        if (response.status == 0)   throw AuthException("Sem conexão com o servidor")
-        if (response.status == 429) throw AuthException("Muitas tentativas. Aguarde alguns minutos.")
+        val reason = ProductTelemetry.loginFailureReason(response.status)
+        if (response.status == 0)   throw AuthException("Sem conexão com o servidor", reason)
+        if (response.status == 429) throw AuthException("Muitas tentativas. Aguarde alguns minutos.", reason)
         if (response.status == 400 || response.status == 404) {
-            throw AuthException("Chave de ativação inválida ou expirada")
+            throw AuthException("Chave de ativação inválida ou expirada", reason)
         }
-        if (!response.isSuccess)    throw AuthException("Falha na ativação (${response.status})")
+        if (!response.isSuccess)    throw AuthException("Falha na ativação (${response.status})", reason)
 
         val json = response.json() ?: throw AuthException("Resposta inesperada do servidor")
         val accessToken = json.optString("access_token")

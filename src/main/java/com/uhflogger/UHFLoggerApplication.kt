@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.uhflogger.analytics.Analytics
+import com.uhflogger.analytics.AnalyticsBindings
 import java.util.concurrent.Executors
 
 /**
@@ -25,6 +26,8 @@ class UHFLoggerApplication : Application(), Configuration.Provider {
         Analytics.init(this)
         // Visibilidade de frota: sem isto, aparelho parado não aparece no Mixpanel.
         Analytics.trackAppStarted(this)
+        // Uso do app (telas, fazenda, ajustes, crash) — mesmo nível do hand held.
+        AnalyticsBindings.start(this)
     }
 
     override val workManagerConfiguration: Configuration
