@@ -25,7 +25,7 @@ import java.util.concurrent.Executors
 object Analytics {
     private const val TAG = "Analytics"
 
-    private val enabled: Boolean = BuildConfig.MIXPANEL_TOKEN.isNotEmpty()
+    internal val enabled: Boolean = BuildConfig.MIXPANEL_TOKEN.isNotEmpty()
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "analytics").apply { isDaemon = true }
@@ -44,6 +44,8 @@ object Analytics {
             if (deviceId.isNotEmpty()) mp.identify(deviceId)
             mp.registerSuperProperties(JSONObject().apply {
                 put("app", "uhf_logger")
+                // Mesmo eixo do hand held (`mobile`) e da web (`web`).
+                put("platform", ProductTelemetry.PLATFORM)
                 put("app_version", BuildConfig.VERSION_NAME)
                 put("app_build", BuildConfig.VERSION_CODE)
                 put("device_model", Build.MODEL.orEmpty())
@@ -79,18 +81,43 @@ object Analytics {
         }
     }
 
-    fun track(event: String, properties: Map<String, Any?> = emptyMap()) {
+    /** Super properties: vão em todo evento seguinte (fazenda, tela, conta do aparelho). */
+    fun register(properties: Map<String, Any?>) {
         if (!enabled) return
-        submit {
-            val json = JSONObject()
-            for ((key, value) in properties) {
-                if (value != null) json.put(key, value)
-            }
-            mixpanel?.track(event, json)
-        }
+        submit { mixpanel?.registerSuperProperties(toJson(properties)) }
     }
 
-    private fun submit(block: () -> Unit) {
+    /** Perfil do aparelho no Mixpanel People (distinct_id = reader_id). */
+    fun setProfile(properties: Map<String, Any?>) {
+        if (!enabled) return
+        submit { mixpanel?.people?.set(toJson(properties)) }
+    }
+
+    /** Manda a fila agora (app indo para o fundo: o Android pode matar o processo). */
+    fun flush() {
+        if (!enabled) return
+        submit { mixpanel?.flush() }
+    }
+
+    private fun toJson(properties: Map<String, Any?>): JSONObject {
+        val json = JSONObject()
+        for ((key, value) in properties) {
+            when (value) {
+                null -> Unit
+                is Collection<*> -> json.put(key, org.json.JSONArray(value.filterNotNull()))
+                else -> json.put(key, value)
+            }
+        }
+        return json
+    }
+
+    fun track(event: String, properties: Map<String, Any?> = emptyMap()) {
+        if (!enabled) return
+        submit { mixpanel?.track(event, toJson(properties)) }
+    }
+
+    /** Roda fora da main, na mesma fila ordenada dos eventos. Nunca lança. */
+    internal fun submit(block: () -> Unit) {
         try {
             executor.execute {
                 try {
